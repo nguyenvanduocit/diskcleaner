@@ -1,0 +1,19 @@
+[package]
+name = "diskcleaner"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gui = { path = "../shadcn-rs/crates/gui" }
+shadcn = { path = "../shadcn-rs/crates/shadcn" }
+
+[lib]
+name = "cleaner"
+path = "src/lib.rs"
+
+[[bin]]
+name = "diskcleaner"
+path = "src/main.rs"
+
+[workspace]
