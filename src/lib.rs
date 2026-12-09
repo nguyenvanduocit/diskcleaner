@@ -8,7 +8,9 @@
 pub mod access;
 pub mod artifacts;
 pub mod catalog;
+pub mod claude;
 pub mod clean;
+pub mod command;
 pub mod docker;
 pub mod format;
 pub mod scan;

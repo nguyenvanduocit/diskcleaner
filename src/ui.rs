@@ -3,9 +3,13 @@
 //! Laid out as Purge (github.com/jithin-sabu/purge-app, MIT): a sidebar of places, and either the overview (the volume
 //! as one bar, then a line per group) or one group's items as cards. The frame never moves: the overview's lines are
 //! all there from the start, and a group page shows the scan's progress until it ends.
+//!
+//! When a scan ends and Claude Code is on the machine, [`claude`] reviews what was found: its notes show on the cards,
+//! its summary on the overview, and the places it suggests on a page of their own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gui::component::{dynamic_view, each, show};
 use gui::prelude::*;
@@ -15,6 +19,7 @@ use shadcn::{ButtonSize, ButtonVariant, alert_dialog, button, checkbox, progress
 
 use crate::catalog::{self, GROUPS};
 use crate::format::bytes;
+use crate::claude::{self, Note, Verdict};
 use crate::{Item, Risk, access, clean, scan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +69,16 @@ pub struct State {
     /// The risk a group page is narrowed to.
     pub filter: Signal<Option<Risk>>,
     pub full_access: Signal<bool>,
+    /// Where Claude Code stands, and its review of the last scan.
+    pub claude: Signal<claude::Status>,
+    /// Claude's word on items, by id.
+    pub notes: Signal<HashMap<String, Note>>,
+    /// Claude's summary of the last scan, or empty.
+    pub summary: Signal<String>,
 }
+
+/// The review running now; one that sees another number has been overtaken by a new scan and stops.
+static REVIEW: AtomicU64 = AtomicU64::new(0);
 
 fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_default()
@@ -100,6 +114,9 @@ impl State {
             group: Signal::new(None),
             filter: Signal::new(None),
             full_access: Signal::new(true),
+            claude: Signal::new(claude::Status::Unknown),
+            notes: Signal::new(HashMap::new()),
+            summary: Signal::new(String::new()),
         }
     }
 
@@ -147,6 +164,10 @@ impl State {
         self.message.set(String::new());
         self.reading.set(String::new());
         self.steps.set((0, 1));
+        REVIEW.fetch_add(1, Ordering::SeqCst);
+        self.claude.set(claude::Status::Unknown);
+        self.notes.set(HashMap::new());
+        self.summary.set(String::new());
         let inbox = gui::mailbox(move |msg: Msg| match msg {
             Msg::Reading(path) => self.reading.set(path),
             Msg::Step(done, all) => self.steps.set((done, all)),
@@ -186,8 +207,75 @@ impl State {
             move |()| {
                 self.phase.set(Phase::Idle);
                 self.reading.set(String::new());
+                self.review();
             },
         );
+    }
+
+    /// Hand what the scan found to Claude Code, when it is installed and logged in, and take in its review.
+    fn review(self) {
+        let run = REVIEW.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        let current = move || REVIEW.load(Ordering::SeqCst) == run;
+        let items = self.items.get_untracked();
+        if items.is_empty() {
+            return;
+        }
+        let home = self.dirs.get_untracked().0;
+        self.claude.set(claude::Status::Checking);
+        let inbox = gui::mailbox(move |status: claude::Status| {
+            if current() {
+                self.claude.set(status);
+            }
+        });
+        gui::spawn(
+            move |cancel| {
+                let found = claude::detect(&home)?;
+                inbox.send(claude::Status::Thinking(found.version.clone())).ok();
+                let stop = || cancel.is_cancelled() || !current();
+                claude::review(&found, &items, &home, &stop).map_err(claude::Status::Failed)
+            },
+            move |outcome: Result<claude::Advice, claude::Status>| {
+                if !current() {
+                    return;
+                }
+                match outcome {
+                    Ok(advice) => self.take_advice(advice),
+                    Err(status) => self.claude.set(status),
+                }
+            },
+        );
+    }
+
+    /// Claude's review, applied. Its word makes an item more cautious, never less: an item ticked because the rules
+    /// call it safe is unticked when Claude says to keep it, and nothing is ticked on Claude's word.
+    fn take_advice(self, advice: claude::Advice) {
+        let claude::Advice { notes, suggested, summary, .. } = advice;
+        let keep: Vec<String> = self.items.with_untracked(|items| {
+            items
+                .iter()
+                .filter(|i| i.risk == Risk::Safe && notes.get(&i.id).is_some_and(|n| n.verdict == Verdict::Keep))
+                .map(|i| i.id.clone())
+                .collect()
+        });
+        if !keep.is_empty() {
+            self.selected.update(|selected| {
+                for id in &keep {
+                    selected.remove(id);
+                }
+            });
+        }
+        let status = claude::Status::Done { notes: notes.len().saturating_sub(suggested.len()), suggested: suggested.len() };
+        self.items.update(|items| {
+            for item in suggested {
+                if !items.iter().any(|i| i.id == item.id) {
+                    let at = items.partition_point(|i| i.size >= item.size);
+                    items.insert(at, item);
+                }
+            }
+        });
+        self.notes.set(notes);
+        self.summary.set(summary);
+        self.claude.set(status);
     }
 
     /// Delete the ticked items and take them off the list; nothing is scanned again.
@@ -288,15 +376,30 @@ fn look(group: &str) -> (&'static str, Icon, u32) {
         catalog::DOCKER => ("Docker", Icon::Layers, 0x7bcdd3),
         catalog::AI => ("AI Models", Icon::Brain, 0xdb96c9),
         catalog::APPS => ("App Data", Icon::Folder, 0xefa581),
+        catalog::SUGGESTED => ("Suggested", Icon::Sparkles, LAVENDER),
         _ => ("Installers", Icon::Download, 0xe4c26d),
     }
 }
 
 const CLEAN: [&str; 4] = [catalog::SYSTEM, catalog::DEV, catalog::PROJECTS, catalog::DOCKER];
-const REVIEW: [&str; 3] = [catalog::AI, catalog::APPS, catalog::INSTALLERS];
+const CHECK_FIRST: [&str; 3] = [catalog::AI, catalog::APPS, catalog::INSTALLERS];
 
 fn needs_review(group: &str) -> bool {
-    group == catalog::PROJECTS || REVIEW.contains(&group)
+    group == catalog::PROJECTS || group == catalog::SUGGESTED || CHECK_FIRST.contains(&group)
+}
+
+/// The Suggested group is shown once Claude has suggested something, or while its page is open.
+fn has_suggestions(state: State) -> bool {
+    state.group.get() == Some(catalog::SUGGESTED)
+        || state.items.with(|items| items.iter().any(|i| i.group == catalog::SUGGESTED))
+}
+
+fn verdict_color(verdict: Verdict) -> u32 {
+    match verdict {
+        Verdict::Safe => 0x4ade80,
+        Verdict::Review => 0xfbbf24,
+        Verdict::Keep => 0xf87171,
+    }
 }
 
 fn label(content: impl Into<String>, size: f32) -> gui::Text {
@@ -402,8 +505,10 @@ fn sidebar(state: State) -> Element {
         .child(section("Clean"))
         .children(CLEAN.map(|g| nav(state, Some(g))))
         .child(section("Review"))
-        .children(REVIEW.map(|g| nav(state, Some(g))))
+        .children(CHECK_FIRST.map(|g| nav(state, Some(g))))
+        .child(show(move || has_suggestions(state), move || nav(state, Some(catalog::SUGGESTED))))
         .child(div().flex_grow(1.0))
+        .child(show(move || !state.claude.with(|s| s.line().is_empty()), move || claude_status(state)))
         .child(show(
             move || !state.full_access.get(),
             || {
@@ -697,6 +802,7 @@ fn overview(state: State) -> Element {
             flex_column()
                 .gap(12.0)
                 .child(disk(state))
+                .child(show(move || !state.summary.with(String::is_empty), move || claude_summary(state)))
                 .child(label("Recoverable by category", 15.0).font_weight(600))
                 .child(
                     flex_column()
@@ -706,7 +812,8 @@ fn overview(state: State) -> Element {
                         .border(1.0)
                         .border_color(hex(LINE))
                         .background(hex(CARD))
-                        .children(GROUPS.map(|g| overview_line(state, g))),
+                        .children(GROUPS.into_iter().filter(|g| *g != catalog::SUGGESTED).map(|g| overview_line(state, g)))
+                        .child(show(move || has_suggestions(state), move || overview_line(state, catalog::SUGGESTED))),
                 )
                 .child(everything_else(state)),
         )
@@ -722,6 +829,7 @@ fn card(state: State, item: Item) -> Element {
     let row_id = id.clone();
     let highlight_id = id.clone();
     let checkbox_id = id.clone();
+    let note_id = id.clone();
     let key = id.clone();
     let home = state.dirs.get_untracked().0;
     let size = move || state.items.with(|items| items.iter().find(|i| i.id == key).map_or(0, |i| i.size));
@@ -775,7 +883,14 @@ fn card(state: State, item: Item) -> Element {
             rest()
                 .gap(2.0)
                 .child(label(item.name.clone(), 14.0).font_weight(550).truncate(true))
-                .child(label(detail, 12.0).truncate(true).text_color(hex(MUTED))),
+                .child(label(detail, 12.0).truncate(true).text_color(hex(MUTED)))
+                .child(show(
+                    {
+                        let id = note_id.clone();
+                        move || state.notes.with(|notes| notes.contains_key(&id))
+                    },
+                    move || note_line(state, note_id.clone()),
+                )),
         )
         .child(div().width(64.0).flex_shrink(0.0).child(match reveal {
             Some(path) => button(ButtonVariant::Ghost, ButtonSize::Sm)
@@ -793,6 +908,58 @@ fn card(state: State, item: Item) -> Element {
                 .align_items(Align::End)
                 .child(live(move || bytes(size()), 13.0))
                 .child(badge),
+        )
+        .into_element()
+}
+
+/// Claude's word on the item `id`, under its name. Made again whenever the notes come or go.
+fn note_line(state: State, id: String) -> Element {
+    let Some(note) = state.notes.with_untracked(|notes| notes.get(&id).cloned()) else {
+        return div().into_element();
+    };
+    let color = verdict_color(note.verdict);
+    flex_row()
+        .gap(5.0)
+        .min_width(0.0)
+        .child(icon(Icon::Sparkles).size(11.0).text_color(hex(color)))
+        .child(
+            rest().child(
+                label(format!("{} · {}", note.verdict.label(), note.reason), 11.0).truncate(true).text_color(hex(color)),
+            ),
+        )
+        .into_element()
+}
+
+/// Where Claude Code stands, at the foot of the sidebar.
+fn claude_status(state: State) -> Element {
+    flex_row()
+        .gap(8.0)
+        .padding(8.0)
+        .padding_left(10.0)
+        .child(
+            show(move || state.claude.with(claude::Status::busy), || spinner().size(13.0))
+                .or_else(|| icon(Icon::Sparkles).size(14.0).text_color(hex(LAVENDER))),
+        )
+        .child(rest().child(live(move || state.claude.with(claude::Status::line), 12.0).text_color(hex(MUTED))))
+        .into_element()
+}
+
+/// Claude's summary of the scan, on the overview.
+fn claude_summary(state: State) -> Element {
+    flex_row()
+        .flex_shrink(0.0)
+        .gap(12.0)
+        .padding(14.0)
+        .radius(14.0)
+        .border(1.0)
+        .border_color(hex(LINE))
+        .background(hex(CARD))
+        .child(tile(catalog::SUGGESTED))
+        .child(
+            rest()
+                .gap(2.0)
+                .child(label("Claude's take", 14.0).font_weight(550))
+                .child(live(move || state.summary.get(), 12.0).text_color(hex(MUTED))),
         )
         .into_element()
 }

@@ -15,9 +15,11 @@ pub const SYSTEM: &str = "System";
 pub const DOCKER: &str = "Docker";
 pub const PROJECTS: &str = "Projects";
 pub const INSTALLERS: &str = "Installers";
+/// Places Claude Code suggested that the rules do not know (see [`crate::claude`]).
+pub const SUGGESTED: &str = "Suggested";
 
 /// The groups, as the window's filter shows them.
-pub const GROUPS: [&str; 7] = [SYSTEM, DEV, PROJECTS, DOCKER, AI, APPS, INSTALLERS];
+pub const GROUPS: [&str; 8] = [SYSTEM, DEV, PROJECTS, DOCKER, AI, APPS, INSTALLERS, SUGGESTED];
 
 /// What of a place is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

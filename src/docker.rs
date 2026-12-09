@@ -2,10 +2,8 @@
 //! `--force`, so an image in use is refused); the VM's disk files are never touched.
 
 use std::collections::BTreeSet;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The `docker` binary. An app opened from Finder has no shell `PATH`, so the usual places are looked in; the
 /// system-wide ones only when `home` is this user's own, so a scan of another folder never reaches the real daemon.
@@ -38,37 +36,11 @@ pub fn binary(home: &Path) -> Option<PathBuf> {
 ///
 /// What docker said, or that it did not answer.
 pub fn run(docker: &Path, args: &[&str]) -> Result<String, String> {
-    let mut child = Command::new(docker)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    // Read while waiting: a full pipe would stop the child.
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut out = String::new();
-            if let Some(mut p) = pipe {
-                p.read_to_string(&mut out).ok();
-            }
-            out
-        })
-    };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
-    let started = Instant::now();
-    loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) if status.success() => return Ok(out.join().unwrap_or_default()),
-            Some(_) => return Err(err.join().unwrap_or_default().trim().to_owned()),
-            None if started.elapsed() > Duration::from_secs(20) => {
-                child.kill().ok();
-                return Err("docker did not answer".to_owned());
-            }
-            None => std::thread::sleep(Duration::from_millis(50)),
-        }
-    }
+    crate::command::run(docker, args, &[], Duration::from_secs(20)).map_err(|e| match e {
+        crate::command::Failure::Said(said) => said,
+        crate::command::Failure::Silent => "docker did not answer".to_owned(),
+        crate::command::Failure::Start(why) => why,
+    })
 }
 
 /// `2.23GB` as bytes: docker's decimal units. Anything after the unit is ignored.

@@ -45,6 +45,18 @@ Open Disk Cleaner to scan. Choose a category to review its items. Click anywhere
 
 ![Disk Cleaner Projects view showing selected build artifacts and the Clean Selected button](assets/projects.png)
 
+## Review by Claude Code
+
+If [Claude Code](https://claude.ai/claude-code) 2.1.329 or newer is installed and logged in, Disk Cleaner asks it to review each scan through [claude-code-agent](https://github.com/nguyenvanduocit/claude-code-agent). The sidebar shows whether Claude Code was found, whether it is logged in, and how the review is going. Claude Code adds a verdict and a reason to each of the 150 largest items: safe, check, or keep. It also writes a short summary on the overview and can suggest up to 8 other places on a **Suggested** page.
+
+The rules stay in charge. Claude Code can make an item more cautious but never less: if it says to keep an item the rules selected as safe, that item is deselected. Nothing is selected because Claude Code suggested it. Suggested places must be inside your home folder and at least two levels deep. They cannot be links, Git repositories, or your documents, photos, mail, or keys. They also cannot overlap anything already listed. Disk Cleaner measures them itself and marks them **Check First**.
+
+The session can only read files (Read, Glob, Grep). It loads none of your Claude Code settings, hooks, plugins, or MCP servers, and it does not save the conversation. Each scan runs one review, which counts toward your Claude usage. Set `DISKCLEANER_CLAUDE=off` to turn reviews off, or set `DISKCLEANER_CLAUDE_MODEL` to choose a model other than `sonnet`.
+
+## Telemetry
+
+Disk Cleaner sends telemetry to the Datadog of [shadcn-rs](https://github.com/nguyenvanduocit/shadcn-rs), the UI toolkit it is built on, to help improve that toolkit. It sends the app version, OS and CPU architecture, frame timings, crashes and hangs, and what you do in the window: clicks, scrolls and keys, along with the text under them, which can include file and folder names. It never sends the screen, the clipboard or file contents. Set `GUI_TELEMETRY=off` to turn it off.
+
 ## Platform support
 
 | Platform | Availability |

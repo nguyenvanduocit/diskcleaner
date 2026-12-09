@@ -3,7 +3,10 @@
 //! `--root <dir>` sets where project artifacts are searched (the home folder by default).
 //!
 //! The installed app records every pointer event and drawn frame to `~/Library/Logs/diskcleaner/input.log`
-//! (`GUI_RECORD_INPUT`, set by the bundle's `LSEnvironment`); `./events.py` reads it. Nothing leaves the machine.
+//! (`GUI_RECORD_INPUT`, set by the bundle's `LSEnvironment`); `./events.py` reads it. That log stays on the machine.
+//!
+//! Telemetry is on (`shadcn::run`, D281): sessions, frame timings, incidents and input go to shadcn-rs's shared
+//! Datadog (the `gui-telemetry` RUM application), to improve the toolkit. `GUI_TELEMETRY=off` switches it off.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,7 +44,8 @@ fn main() {
     if let Some(log) = std::env::var_os("GUI_RECORD_INPUT") {
         keep_last_session(Path::new(&log));
     }
-    gui::run(
+    shadcn::run(
+        gui::field::app!(),
         "Disk cleaner",
         || {
             install(ThemeSpec::default().theme().scheme(Scheme::Dark), VEGA);

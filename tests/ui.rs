@@ -1,6 +1,7 @@
 //! The window driven headless: a long list scrolls, and a running scan shows it is running.
 
 use cleaner::ui::{Phase, State, app};
+use cleaner::claude::{Note, Status, Verdict};
 use cleaner::{Item, Removal, Risk, catalog};
 use gui::Scenario;
 use shadcn::theme::ThemeSpec;
@@ -216,4 +217,53 @@ fn cleanup_shows_actual_progress_from_any_page() {
         scene.locate(visible).unwrap();
     }
     shot(&mut scene, "deleting");
+}
+
+#[test]
+fn claudes_review_shows_on_the_cards_the_overview_and_its_own_page() {
+    let item = |id: &str, group: &'static str| Item {
+        id: id.to_owned(),
+        group,
+        name: format!("Item {id}"),
+        path: std::env::temp_dir().join(id),
+        size: 1 << 30,
+        risk: Risk::Review,
+        removal: Removal::Whole,
+    };
+    let mut scene = Scenario::measuring(
+        move || {
+            install(ThemeSpec::default().theme().scheme(Scheme::Dark), VEGA);
+            let state = State::new();
+            state.items.set(vec![item("kept", catalog::PROJECTS), item("offered", catalog::SUGGESTED)]);
+            state.notes.set(
+                [
+                    ("kept", Verdict::Keep, "Active project, edited this week"),
+                    ("offered", Verdict::Review, "Old simulator runtimes"),
+                ]
+                .into_iter()
+                .map(|(id, verdict, reason)| (id.to_owned(), Note { verdict, reason: reason.to_owned() }))
+                .collect(),
+            );
+            state.summary.set("Most space is in Rust toolchains.".to_owned());
+            state.claude.set(Status::Done { notes: 1, suggested: 1 });
+            app(state)
+        },
+        800,
+        600,
+        1.0,
+    )
+    .unwrap();
+    scene.settle().unwrap();
+    for shown in ["Claude's take", "Most space is in Rust toolchains.", "Claude reviewed 1 · 1 suggested"] {
+        scene.locate(shown).unwrap();
+    }
+    shot(&mut scene, "claude-overview");
+    scene.click_text("Projects").unwrap();
+    scene.settle().unwrap();
+    scene.locate("Claude: keep · Active project, edited this week").unwrap();
+    scene.click_text("Suggested").unwrap();
+    scene.settle().unwrap();
+    scene.locate("Item offered").unwrap();
+    scene.locate("Claude: check · Old simulator runtimes").unwrap();
+    shot(&mut scene, "claude-suggested");
 }

@@ -6,7 +6,7 @@
 <key>CFBundleExecutable</key><string>diskcleaner</string>
 <key>CFBundleIconFile</key><string>DiskCleaner.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>0.2.0</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleVersion</key><string>0.3.0</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
