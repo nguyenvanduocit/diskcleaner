@@ -69,7 +69,7 @@ fn the_overview_stays_put_from_scanning_to_done() {
     shot(&mut scanning, "scanning");
     let mut done = scene(3, Phase::Idle, None);
     shot(&mut done, "overview");
-    for fixed in ["Scan", "Clean Selected", "Dev Tools", "Review first", "Docker"] {
+    for fixed in ["Scan", "Clean Selected", "Large Files", "Review first", "Downloads"] {
         assert_eq!(scanning.locate(fixed).unwrap(), done.locate(fixed).unwrap(), "{fixed} moved");
     }
 }
@@ -81,10 +81,10 @@ fn clicking_an_item_toggles_its_selection() {
     scene.click_text("Item number 0").unwrap();
     until(&mut scene, "the row is selected", |s| s.locate("1 selected · 1.0 GB").is_ok());
     scene.click_text("Item number 0").unwrap();
-    until(&mut scene, "the row is deselected", |s| s.locate("1 items · 1.0 GB recoverable").is_ok());
+    until(&mut scene, "the row is deselected", |s| s.locate("1 items · 1.0 GB estimated").is_ok());
     // In the 800 px group view, the checkbox sits beneath Select All Safe.
     let (_, y) = scene.locate("Item number 0").unwrap();
-    scene.click(274.0, y + 9.0);
+    scene.click(222.0, y + 9.0);
     until(&mut scene, "the checkbox selects the row once", |s| s.locate("1 selected · 1.0 GB").is_ok());
 }
 
@@ -108,11 +108,14 @@ fn scanning_then_confirming_deletes_and_says_so() {
     std::fs::create_dir_all(home.join(".cargo/registry/cache")).unwrap();
     std::fs::write(home.join(".cargo/registry/cache/old.log"), vec![0_u8; 100_000]).unwrap();
     let dirs = home.clone();
+    let observed = std::rc::Rc::new(std::cell::Cell::new(None));
+    let capture = observed.clone();
     let mut scene = Scenario::measuring(
         move || {
             install(ThemeSpec::default().theme().scheme(Scheme::Dark), VEGA);
             let state = State::new();
             state.dirs.set((dirs.clone(), dirs));
+            capture.set(Some(state.message));
             state.scan();
             app(state)
         },
@@ -130,7 +133,10 @@ fn scanning_then_confirming_deletes_and_says_so() {
     shot(&mut scene, "confirm-deletion");
     scene.click_text("Delete").unwrap();
     until(&mut scene, "the result shows", |s| {
-        s.locate("✓ Freed 100.0 KB").is_ok() && !home.join(".cargo/registry/cache/old.log").exists()
+        observed.get().is_some_and(|message| {
+            let value = message.get_untracked();
+            value.starts_with("Home volume free space ") && s.locate(&value).is_ok()
+        }) && !home.join(".cargo/registry/cache/old.log").exists()
     });
     shot(&mut scene, "cleaned");
 }
@@ -266,4 +272,38 @@ fn claudes_review_shows_on_the_cards_the_overview_and_its_own_page() {
     scene.locate("Item offered").unwrap();
     scene.locate("Claude: check · Old simulator runtimes").unwrap();
     shot(&mut scene, "claude-suggested");
+}
+
+#[test]
+fn explore_unknown_folder_then_return_to_cleanup() {
+    let root = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/test-tmp/ui-explore"));
+    for (folder, count) in [("Projects", 18), ("Design library", 10), ("Downloads", 6), ("Documents", 4)] {
+        let path = root.join(folder);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("sample"), vec![42; count * 4096]).unwrap();
+    }
+    let folder = root.join("Archived footage");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("clip.mov"), vec![51; 131072]).unwrap();
+    let mut scene = Scenario::measuring(move || {
+        install(ThemeSpec::default().theme().scheme(Scheme::Dark), VEGA);
+        gui::component::on_mounted(|| gui::environment::set_window_size((1200.0, 780.0)));
+        let state = State::new();
+        state.dirs.set((root.clone(), root));
+        app(state)
+    }, 1200, 780, 1.0).unwrap();
+    scene.frame("overview").unwrap();
+    scene.click_text("Settings").unwrap();
+    scene.settle().unwrap();
+    scene.click_text("Explore storage").unwrap();
+    until(&mut scene, "unknown folder measured", |s| s.locate("Archived footage").is_ok());
+    shot(&mut scene, "explore");
+
+    shot(&mut scene, "explore-wide");
+    scene.click_text("Archived footage").unwrap();
+    until(&mut scene, "drill down", |s| s.locate("clip.mov").is_ok());
+    scene.click_text("Up").unwrap();
+    until(&mut scene, "parent", |s| s.locate("Archived footage").is_ok());
+    scene.click_text("Overview").unwrap();
+    until(&mut scene, "cleanup", |s| s.locate("Your Disk at a Glance").is_ok());
 }

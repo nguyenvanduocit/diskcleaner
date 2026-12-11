@@ -46,8 +46,8 @@ fn main() {
     }
     shadcn::run(
         gui::field::app!(),
-        "Disk cleaner",
-        || {
+        "Disk Scout",
+        |_events| {
             install(ThemeSpec::default().theme().scheme(Scheme::Dark), VEGA);
             let state = State::new();
             state.scan();

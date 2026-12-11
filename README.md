@@ -28,18 +28,22 @@ brew install --cask nguyenvanduocit/diskcleaner/disk-cleaner
 
 The published app uses ad-hoc signing and has not been notarized. macOS Gatekeeper may block the first launch. Disk Cleaner can scan more protected folders after you grant it Full Disk Access in System Settings.
 
+## Explore storage
+
+Choose **Settings → Explore storage** to map the workspace, scan a folder by path, or inspect the whole volume. Select a folder in the treemap or size-ranked list to drill down, and use **Up** to return. Folder totals include hidden entries and count a hard link once per scan. Unreadable entries are flagged. Use the folder icon to reveal an entry in your file manager.
+
 ## What it finds
 
 | Category | Examples |
 | --- | --- |
 | App caches and logs | Browser caches, diagnostic logs, and app caches at known locations |
 | Developer tools | Xcode DerivedData, Android SDK components, and Cargo, Node.js, or Gradle caches |
-| Project artifacts | `node_modules`, Cargo `target`, and Next.js `.next` builds in deep scans |
+| Project artifacts | `node_modules`, Cargo `target`, SwiftPM `.build`, and Next.js `.next` beside a recognized manifest or configuration |
 | Docker | Unused images and build cache when a Docker daemon is available |
 | Local AI models | Ollama, LM Studio, Hugging Face, and LocalAI data |
 | Installers | Supported installer files in Downloads and Desktop |
 
-Open Disk Cleaner to scan. Choose a category to review its items. Click anywhere on an item row or its checkbox to select or deselect it. Use the folder button to open the item's location, then choose **Clean Selected** and review the confirmation before deleting. During cleanup, Disk Cleaner shows the current item, the number of items processed, and the space freed so far.
+The overview shows the home volume’s capacity and a space map for the selected scan folder. Select a sector to review its files, or switch to **Top Folders** and **File Types**. Large Files uses a 1 GB threshold and Old Files uses a year since modification. Duplicates compares file contents and rechecks the retained original before cleanup. Open **Settings** to change the scan folder or review a cleanup category. Click anywhere on an item row or its checkbox to select or deselect it. Use the folder button to open the item's location, then choose **Clean Selected** and review the confirmation before deleting. During cleanup, Disk Cleaner shows the current item, the number of items processed, and the estimated size removed. After cleanup it shows the observed change in free space on the home volume. Other activity on the volume can affect that number.
 
 **Safe to Clean** marks known rebuildable data or caches. **Check First** marks items that may need to be downloaded or set up again, or could contain data you want to keep. Filesystem sizes measure allocated disk space where available. Shared blocks and Docker layers can affect the amount actually recovered.
 
@@ -67,11 +71,9 @@ Disk Cleaner sends telemetry to the Datadog of [shadcn-rs](https://github.com/ng
 
 ## Build from source
 
-Clone both repositories into the same parent directory. Disk Cleaner uses the local `gui` and `shadcn` crates from [shadcn-rs](https://github.com/nguyenvanduocit/shadcn-rs). With Rustup installed, Cargo picks up the toolchain pinned in `rust-toolchain.toml`.
+Disk Cleaner pins the `gui` and `shadcn` crates to a Git revision in Cargo.toml. Cargo fetches both during the build.
 
 ```sh
-git clone https://github.com/nguyenvanduocit/shadcn-rs.git
-git -C shadcn-rs checkout 856de1caa97026690ee6f34bca8da555d675ff0d
 git clone https://github.com/nguyenvanduocit/diskcleaner.git
 cd diskcleaner
 cargo build --locked --release

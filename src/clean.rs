@@ -54,7 +54,7 @@ pub fn remove(item: &Item, home: &Path) -> Report {
     let docker_args: Option<Vec<&str>> = match &item.removal {
         Removal::DockerImage(id) => Some(vec!["rmi", id]),
         Removal::DockerCache => Some(vec!["builder", "prune", "-af"]),
-        Removal::Contents | Removal::Whole => None,
+        Removal::Contents | Removal::Whole | Removal::ReviewedFile { .. } => None,
     };
     if let Some(args) = docker_args {
         match docker::binary(home).ok_or_else(|| "docker was not found".to_owned()).and_then(|d| docker::run(&d, &args)) {
@@ -67,7 +67,14 @@ pub fn remove(item: &Item, home: &Path) -> Report {
         report.failed.push(why);
         return report;
     }
-    if item.removal == Removal::Whole {
+    if let Removal::ReviewedFile {len, modified, keep} = &item.removal {
+        let unchanged = fs::symlink_metadata(&item.path).is_ok_and(|m| m.is_file() && !crate::platform::is_link(&m)
+            && m.len() == *len && m.modified().ok().as_ref() == Some(modified));
+        if !unchanged || keep.as_ref().is_some_and(|p| !crate::inventory::equal(p,&item.path,&||false).unwrap_or(false)) {
+            report.failed.push(format!("{} changed since review",item.path.display()));
+        } else if let Err(e)=fs::remove_file(&item.path) { report.failed.push(e.to_string()); }
+        else { report.freed=item.size; }
+    } else if item.removal == Removal::Whole {
         take(&item.path, &mut report);
     } else {
         match fs::read_dir(&item.path) {
@@ -87,7 +94,7 @@ pub fn remove(item: &Item, home: &Path) -> Report {
 pub fn left(item: &Item) -> u64 {
     match item.removal {
         Removal::DockerImage(_) | Removal::DockerCache => item.size,
-        Removal::Whole => disk_usage(&item.path, &|| false),
+        Removal::Whole | Removal::ReviewedFile { .. } => disk_usage(&item.path, &|| false),
         // The directory itself stays.
         Removal::Contents => fs::read_dir(&item.path)
             .map(|entries| entries.flatten().map(|e| disk_usage(&e.path(), &|| false)).sum())

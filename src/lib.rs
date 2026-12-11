@@ -13,6 +13,8 @@ pub mod clean;
 pub mod command;
 pub mod docker;
 pub mod format;
+mod explore;
+mod inventory;
 pub mod scan;
 pub mod ui;
 mod platform;
@@ -49,6 +51,7 @@ pub enum Removal {
     Contents,
     /// The file or directory itself.
     Whole,
+    ReviewedFile { len: u64, modified: std::time::SystemTime, keep: Option<PathBuf> },
     /// `docker rmi`, by image id.
     DockerImage(String),
     /// `docker builder prune`.

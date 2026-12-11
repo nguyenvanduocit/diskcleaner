@@ -5,13 +5,16 @@ edition = "2024"
 publish = false
 
 [dependencies]
-gui = { path = "../shadcn-rs/crates/gui" }
-shadcn = { path = "../shadcn-rs/crates/shadcn" }
+gui = { git = "https://github.com/nguyenvanduocit/shadcn-rs.git", rev = "cf9fe788321b3f4d3a37dc7bcbd08a151c7f1d43" }
+shadcn = { git = "https://github.com/nguyenvanduocit/shadcn-rs.git", rev = "cf9fe788321b3f4d3a37dc7bcbd08a151c7f1d43" }
 claude-code-agent = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "time"] }
 tokio-stream = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tempfile = "3"
 
 [lib]
 name = "cleaner"

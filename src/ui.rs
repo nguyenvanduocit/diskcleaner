@@ -7,6 +7,11 @@
 //! When a scan ends and Claude Code is on the machine, [`claude`] reviews what was found: its notes show on the cards,
 //! its summary on the overview, and the places it suggests on a page of their own.
 
+mod appearance;
+mod explorer;
+mod dashboard;
+mod files;
+
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,8 +20,9 @@ use gui::component::{dynamic_view, each, show};
 use gui::prelude::*;
 use gui::{Color, Element, Icon, Signal, div, icon, text, text_bound};
 use shadcn::checkbox::CheckedState;
-use shadcn::{ButtonSize, ButtonVariant, alert_dialog, button, checkbox, progress, scroll_area, spinner};
+use shadcn::{ButtonSize, ButtonVariant, alert_dialog, progress, scroll_area, spinner};
 
+use appearance::button;
 use crate::catalog::{self, GROUPS};
 use crate::format::bytes;
 use crate::claude::{self, Note, Verdict};
@@ -49,6 +55,12 @@ struct Outcome {
 /// What the window shows and changes.
 #[derive(Clone, Copy)]
 pub struct State {
+    deep: Signal<bool>,
+    scheduled: Signal<bool>,
+    weekly: Signal<bool>,
+    explorer: explorer::Explorer,
+    browse: Signal<Option<files::Page>>,
+    scan_request:Signal<Option<gui::Sender<()>>>,
     pub items: Signal<Vec<Item>>,
     pub selected: Signal<BTreeSet<String>>,
     pub phase: Signal<Phase>,
@@ -101,7 +113,12 @@ fn total<'a>(items: impl Iterator<Item = &'a Item>) -> u64 {
 impl State {
     #[must_use]
     pub fn new() -> Self {
-        Self {
+        let state=Self {
+            deep:Signal::new(std::env::args_os().any(|arg|arg=="--deep")),
+            scheduled:Signal::new(false),weekly:Signal::new(true),
+            scan_request:Signal::new(None),
+            explorer: explorer::Explorer::new(),
+            browse: Signal::new(None),
             items: Signal::new(Vec::new()),
             selected: Signal::new(BTreeSet::new()),
             phase: Signal::new(Phase::Idle),
@@ -117,7 +134,22 @@ impl State {
             claude: Signal::new(claude::Status::Unknown),
             notes: Signal::new(HashMap::new()),
             summary: Signal::new(String::new()),
-        }
+        };
+        let sender=gui::mailbox(move |()|if state.phase.get_untracked()==Phase::Idle{state.start_scan()});
+        state.scan_request.update(|s|*s=Some(sender));
+        let epoch=Signal::new(0u64);
+        gui::reactive::Effect::new(move||{
+            let _=epoch.get();
+            let weekly=state.weekly.get();
+            if state.scheduled.get() {
+                let delay=std::time::Duration::from_secs(86400 * if weekly {7} else {1});
+                gui::clock::after(delay,move||{
+                    if state.phase.get_untracked()==Phase::Idle && state.selected.with_untracked(BTreeSet::is_empty) {state.scan();}
+                    epoch.update(|v|*v=v.wrapping_add(1));
+                });
+            }
+        });
+        state
     }
 
     fn group_total(self, group: Option<&'static str>) -> u64 {
@@ -126,7 +158,10 @@ impl State {
 
     fn selected_total(self) -> u64 {
         let selected = self.selected.get();
-        self.items.with(|items| total(items.iter().filter(|i| selected.contains(&i.id))))
+        self.items.with(|items| {
+            let paths:BTreeSet<_>=items.iter().filter(|i|selected.contains(&i.id) && i.path.is_absolute()).map(|i|i.path.as_path()).collect();
+            total(items.iter().filter(|i| selected.contains(&i.id) && !i.path.ancestors().skip(1).any(|p|paths.contains(p))))
+        })
     }
 
     /// Whether `item` is on the page shown.
@@ -134,13 +169,10 @@ impl State {
         self.group.get().is_none_or(|g| item.group == g) && self.filter.get().is_none_or(|r| item.risk == r)
     }
 
-    /// Every safe item on the page is ticked, and there is one.
-    fn safe_all_ticked(self) -> bool {
-        let selected = self.selected.get();
-        self.items.with(|items| {
-            let mut safe = items.iter().filter(|i| i.risk == Risk::Safe && self.shows(i)).peekable();
-            safe.peek().is_some() && safe.all(|i| selected.contains(&i.id))
-        })
+    fn safe_selection(self) -> CheckedState {
+        self.items.with(|items| self.selected.with(|ids| {
+            appearance::selection(items.iter().filter(|item|item.risk==Risk::Safe && self.shows(item)).map(|item|ids.contains(&item.id)))
+        }))
     }
 
     fn tick_safe(self, on: bool) {
@@ -157,7 +189,9 @@ impl State {
         });
     }
 
-    pub fn scan(self) {
+    pub fn scan(self) {self.scan_request.with_untracked(|s|{if let Some(s)=s {s.send(()).ok();}});}
+    fn start_scan(self) {
+        self.explorer.load(self.dirs.get_untracked().1);
         self.phase.set(Phase::Scanning);
         self.items.set(Vec::new());
         self.selected.set(BTreeSet::new());
@@ -187,7 +221,7 @@ impl State {
         });
         let (home, root) = self.dirs.get_untracked();
         let full = access::granted(&home);
-        let scan = if std::env::args_os().any(|arg| arg == "--deep") { scan::deep } else { scan::all };
+        let scan = if self.deep.get_untracked() { scan::deep } else { scan::all };
         self.full_access.set(full);
         gui::spawn(
             move |cancel| {
@@ -287,6 +321,11 @@ impl State {
         if chosen.is_empty() {
             return;
         }
+        let paths:BTreeSet<_>=chosen.iter().filter(|i|i.path.is_absolute()).map(|i|i.path.clone()).collect();
+        if chosen.iter().any(|i| matches!(&i.removal,crate::Removal::ReviewedFile{keep:Some(p),..} if p.ancestors().any(|a|paths.contains(a)))) {
+            self.message.set("Keep one original copy outside the selection.".into());return;
+        }
+        let chosen:Vec<_>=chosen.into_iter().filter(|i|!i.path.ancestors().skip(1).any(|p|paths.contains(p))).collect();
         let count = chosen.len();
         self.steps.set((0, count));
         self.freed.set(0);
@@ -305,6 +344,7 @@ impl State {
         });
         gui::spawn(
             move |_| {
+                let before = scan::volume(&home);
                 let mut recovered = 0_u64;
                 let outcomes: Vec<Outcome> = chosen
                     .iter()
@@ -318,22 +358,29 @@ impl State {
                         Outcome { id: item.id.clone(), report, left }
                     })
                     .collect();
-                if let Some((all, free)) = scan::volume(&home) {
+                let after = scan::volume(&home);
+                if let Some((all, free)) = after {
                     inbox.send(Msg::Disk(all, free)).ok();
                 }
-                outcomes
+                (outcomes, before.zip(after).map(|((_, a), (_, b))| i128::from(b) - i128::from(a)))
             },
-            move |outcomes: Vec<Outcome>| {
-                let freed = outcomes.iter().fold(0_u64, |sum, o| sum.saturating_add(o.report.freed));
+            move |(outcomes, change): (Vec<Outcome>, Option<i128>)| {
+                let result = change.map_or_else(|| "Cleanup finished".to_owned(), |delta| {
+                    let sign = if delta < 0 { "−" } else { "+" };
+                    format!("Home volume free space {sign}{}", bytes(delta.unsigned_abs() as u64))
+                });
+                let root=self.explorer.root.get_untracked();
+                self.explorer.invalidate();
+                if !root.as_os_str().is_empty(){self.explorer.load(root);}
                 let failed: Vec<&String> = outcomes.iter().flat_map(|o| &o.report.failed).collect();
                 self.message.set(match failed.first() {
-                    None => format!("✓ Freed {}", bytes(freed)),
-                    Some(first) => format!("Freed {} · {} failed: {first}", bytes(freed), failed.len()),
+                    None => result,
+                    Some(first) => format!("{result} · {} failed: {first}", failed.len()),
                 });
                 self.items.update(|items| {
                     for o in &outcomes {
                         if o.left == 0 {
-                            items.retain(|i| i.id != o.id);
+                            items.retain(|i| i.id != o.id && !(i.path.is_absolute() && i.path.starts_with(std::path::Path::new(&o.id))));
                         } else if let Some(i) = items.iter_mut().find(|i| i.id == o.id) {
                             i.size = o.left;
                         }
@@ -353,15 +400,14 @@ impl Default for State {
     }
 }
 
-const BACKGROUND: u32 = 0x15171c;
-const SIDEBAR: u32 = 0x1c1e24;
-const CARD: u32 = 0x202228;
-const RAISED: u32 = 0x32343f;
-const LINE: u32 = 0x383b44;
-const TEXT: u32 = 0xf4f2fa;
-const LAVENDER: u32 = 0xc6c4ff;
-const DARK_INK: u32 = 0x2a243b;
-const MUTED: u32 = 0xb4b1c3;
+const BACKGROUND: u32 = 0x14192b;
+const SIDEBAR: u32 = 0x181d31;
+const CARD: u32 = 0x20263b;
+const RAISED: u32 = 0x393a65;
+const LINE: u32 = 0x393f57;
+const TEXT: u32 = 0xf5f5fb;
+const ACCENT: u32 = 0xc2a1ff;
+const MUTED: u32 = 0xb7bfd3;
 
 fn hex(rgb: u32) -> Color {
     Color::hex(rgb)
@@ -370,18 +416,17 @@ fn hex(rgb: u32) -> Color {
 /// A group's name on screen, icon, colour, and what it holds.
 fn look(group: &str) -> (&'static str, Icon, u32) {
     match group {
-        catalog::SYSTEM => ("App Caches", Icon::Archive, 0x85bdf1),
-        catalog::DEV => ("Dev Tools", Icon::Terminal, 0xa89bf1),
-        catalog::PROJECTS => ("Projects", Icon::FolderCode, 0x7bcbaa),
-        catalog::DOCKER => ("Docker", Icon::Layers, 0x7bcdd3),
-        catalog::AI => ("AI Models", Icon::Brain, 0xdb96c9),
-        catalog::APPS => ("App Data", Icon::Folder, 0xefa581),
-        catalog::SUGGESTED => ("Suggested", Icon::Sparkles, LAVENDER),
-        _ => ("Installers", Icon::Download, 0xe4c26d),
+        catalog::SYSTEM => ("App Caches", Icon::Archive, 0x97b9ef),
+        catalog::DEV => ("Dev Tools", Icon::Terminal, 0xb2a4db),
+        catalog::PROJECTS => ("Projects", Icon::FolderCode, 0x82bca9),
+        catalog::DOCKER => ("Docker", Icon::Layers, 0x83bac8),
+        catalog::AI => ("AI Models", Icon::Brain, 0xca98c9),
+        catalog::APPS => ("App Data", Icon::Folder, 0xd8ad93),
+        catalog::SUGGESTED => ("Suggested", Icon::Sparkles, ACCENT),
+        _ => ("Installers", Icon::Download, 0xd4be88),
     }
 }
 
-const CLEAN: [&str; 4] = [catalog::SYSTEM, catalog::DEV, catalog::PROJECTS, catalog::DOCKER];
 const CHECK_FIRST: [&str; 3] = [catalog::AI, catalog::APPS, catalog::INSTALLERS];
 
 fn needs_review(group: &str) -> bool {
@@ -396,9 +441,9 @@ fn has_suggestions(state: State) -> bool {
 
 fn verdict_color(verdict: Verdict) -> u32 {
     match verdict {
-        Verdict::Safe => 0x4ade80,
-        Verdict::Review => 0xfbbf24,
-        Verdict::Keep => 0xf87171,
+        Verdict::Safe => 0x76dab1,
+        Verdict::Review => 0xf1ba79,
+        Verdict::Keep => 0xff8c91,
     }
 }
 
@@ -447,9 +492,9 @@ fn pill(content: &'static str, ink: u32, paper: u32) -> gui::Div {
 }
 
 fn nav(state: State, group: Option<&'static str>) -> Element {
-    let (name, glyph) = group.map_or(("Overview", Icon::PieChart), |g| (look(g).0, look(g).1));
-    flex_row()
-        .height(32.0)
+    let (name, glyph) = group.map_or(("Overview", Icon::House), |g| (look(g).0, look(g).1));
+    appearance::nav(move||!state.explorer.active.get() && state.browse.get().is_none() && state.group.get()==group)
+        .height(move||if dashboard::wide(){48.0}else{32.0})
         .flex_shrink(0.0)
         .gap(9.0)
         .padding_left(10.0)
@@ -457,13 +502,14 @@ fn nav(state: State, group: Option<&'static str>) -> Element {
         .radius(8.0)
         .focusable()
         .role(gui::Role::Button)
-        .background(move || if state.group.get() == group { hex(RAISED) } else { Color::TRANSPARENT })
         .on_click(move |_| {
+            state.browse.set(None);
+            state.explorer.leave();
             state.filter.set(None);
             state.group.set(group);
         })
-        .child(icon(glyph).size(16.0).text_color(hex(group.map_or(LAVENDER, |g| look(g).2))))
-        .child(rest().child(label(name, 13.0).truncate(true)))
+        .child(icon(glyph).size(22.0).stroke_width(1.8).text_color(hex(group.map_or(0xe5e5f8, |g| look(g).2))))
+        .child(rest().child(label(name, 13.0).text_size(move ||if dashboard::wide(){17.0}else{13.0}).truncate(true)))
         .child(
             live(move || group.map_or_else(String::new, |g| {
                     let size = state.group_total(Some(g));
@@ -474,38 +520,30 @@ fn nav(state: State, group: Option<&'static str>) -> Element {
         .into_element()
 }
 
-fn section(title: &'static str) -> gui::Div {
-    div().padding_left(10.0).padding_top(12.0).padding_bottom(2.0).child(label(title, 11.0).text_color(hex(MUTED)))
-}
-
 fn sidebar(state: State) -> Element {
+
     flex_column()
-        .width(232.0)
+        .width(move ||if dashboard::wide(){229.0}else{180.0})
         .flex_shrink(0.0)
         .padding(12.0)
         .gap(2.0)
-        .background(hex(SIDEBAR))
+        .background(hex(SIDEBAR)).background_image(dashboard::surface(0x252b45,0x1b2139)).border_right(1.0).border_color(hex(LINE))
         .child(
             flex_row()
-                .height(48.0)
+                .height(move||if dashboard::wide(){77.0}else{48.0})
                 .gap(9.0)
                 .padding_left(6.0)
                 .child(
-                    flex_row()
-                        .width(30.0)
-                        .height(30.0)
-                        .radius(6.0)
-                        .justify_content(Justify::Center)
-                        .background(hex(LAVENDER))
-                        .child(icon(Icon::PieChart).size(19.0).text_color(hex(DARK_INK))),
+                    dashboard::drive_icon(42.0,true),
                 )
-                .child(label("Disk Cleaner", 16.0).font_weight(600)),
+                .child(label("Disk Scout", 20.0).font_weight(650)),
         )
-        .child(nav(state, None))
-        .child(section("Clean"))
-        .children(CLEAN.map(|g| nav(state, Some(g))))
-        .child(section("Review"))
-        .children(CHECK_FIRST.map(|g| nav(state, Some(g))))
+        .child(nav(state,None))
+        .children(files::NAV[..6].iter().copied().map(|p|files::nav(state,p)))
+        .child(div().height(1.0).background(hex(LINE)))
+        .child(files::nav(state,files::Page::Settings))
+        .child(show(move || state.group.get().is_some(),
+            move ||flex_column().children(GROUPS.iter().copied().filter(|g| *g!=catalog::SUGGESTED).map(|g|nav(state,Some(g))))))
         .child(show(move || has_suggestions(state), move || nav(state, Some(catalog::SUGGESTED))))
         .child(div().flex_grow(1.0))
         .child(show(move || !state.claude.with(|s| s.line().is_empty()), move || claude_status(state)))
@@ -528,32 +566,15 @@ fn sidebar(state: State) -> Element {
                             access::reveal(app);
                         }
                     })
-                    .child(icon(Icon::ShieldAlert).size(16.0).text_color(hex(0xfbbf24)))
+                    .child(icon(Icon::ShieldAlert).size(16.0).text_color(hex(0xf1ba79)))
                     .child(label("Full Disk Access", 13.0))
             },
         ))
         .into_element()
 }
 
-fn header(state: State) -> Element {
-    let busy = move || state.phase.get() != Phase::Idle;
-    let subtitle = move || match state.phase.get() {
-        Phase::Scanning => format!("Scanning {}", state.reading.get()),
-        Phase::Cleaning => format!("Deleting {}", state.reading.get()),
-        Phase::Idle => {
-            let count = state.selected.with(BTreeSet::len);
-            let message = state.message.get();
-            if !message.is_empty() && count == 0 {
-                message
-            } else if count > 0 {
-                format!("{count} selected · {}", bytes(state.selected_total()))
-            } else {
-                let found = state.items.with(|items| items.iter().filter(|i| state.shows(i)).count());
-                format!("{found} items · {} recoverable", bytes(state.group_total(state.group.get())))
-            }
-        }
-    };
-    let confirm = alert_dialog("Delete selected items?", |panel| {
+fn confirm_clean(state: State) -> Element {
+    alert_dialog("Delete selected items?", |panel| {
         panel
             .description("These items will be permanently deleted.")
             .child(
@@ -575,26 +596,48 @@ fn header(state: State) -> Element {
             .footer(|f| f.cancel("Cancel").action("Delete", move |()| state.clean()))
     })
     .trigger(
-        button(ButtonVariant::Default, ButtonSize::Default)
-            .disabled(move || busy() || state.selected.with(BTreeSet::is_empty))
-            .icon_start(icon(Icon::Trash2).size(15.0))
-            .child("Clean Selected"),
-    );
+        button(ButtonVariant::Default, ButtonSize::Default).height(move||if dashboard::wide(){47.}else{32.}).width(move||if dashboard::wide(){214.}else{132.}).padding_left(22.).padding_right(22.)
+            .disabled(move || state.phase.get() != Phase::Idle || state.selected.with(BTreeSet::is_empty))
+            .background_image(appearance::iris()).border(1.).border_color(hex(0xa18af0)).radius(11.).text_color(hex(0xffffff))
+            .icon_start(icon(Icon::Trash2).size(19.0).stroke_width(1.8))
+            .child(live(move || if dashboard::wide() {format!("Clean Up {}",bytes(state.selected_total()))} else {"Clean Selected".into()},14.0)),
+    ).into_element()
+}
+
+fn header(state: State) -> Element {
+    let busy = move || state.phase.get() != Phase::Idle;
+    let subtitle = move || match state.phase.get() {
+        Phase::Scanning => format!("Scanning {}", state.reading.get()),
+        Phase::Cleaning => format!("Deleting {}", state.reading.get()),
+        Phase::Idle => {
+            let count = state.selected.with(BTreeSet::len);
+            let message = state.message.get();
+            if !message.is_empty() {
+                message
+            } else if count > 0 {
+                format!("{count} selected · {}", bytes(state.selected_total()))
+            } else {
+                let found = state.items.with(|items| items.iter().filter(|i| state.shows(i)).count());
+                if state.group.get().is_none() {"See what’s taking up space, explore your files, and safely free up room.".into()}
+                else {format!("{found} items · {} estimated", bytes(state.group_total(state.group.get())))}
+            }
+        }
+    };
     flex_row()
-        .height(48.0)
+        .padding_left(move ||if dashboard::wide(){16.0}else{0.0}).height(move ||if dashboard::wide(){64.0}else{48.0})
         .flex_shrink(0.0)
         .gap(10.0)
         .child(
             rest()
                 .child(
-                    live(move || state.group.get().map_or("Overview", |g| look(g).0).to_owned(), 23.0).font_weight(600),
+                    live(move || state.group.get().map_or("Your Disk at a Glance", |g| look(g).0).to_owned(), 24.0).text_size(move||if dashboard::wide(){34.0}else{23.0}).line_height(move||if dashboard::wide(){42.0}else{30.0}).font_weight(670),
                 )
                 .child(
                     flex_row()
-                        .height(18.0)
+                        .height(move||if dashboard::wide(){24.0}else{18.0})
                         .gap(6.0)
                         .child(show(busy, || spinner().size(12.0)))
-                        .child(rest().child(live(subtitle, 12.0).truncate(true).text_color(hex(MUTED)))),
+                        .child(rest().child(live(move || if dashboard::wide() && state.group.get().is_none() && state.phase.get()==Phase::Idle && state.message.with(String::is_empty) {"See what’s taking up space, explore your files, and safely free up room.".into()} else {subtitle()},12.0).text_size(move||if dashboard::wide(){17.0}else{12.0}).line_height(move||if dashboard::wide(){23.0}else{17.0}).truncate(true).text_color(hex(MUTED)))),
                 ),
         )
         .child(
@@ -604,7 +647,7 @@ fn header(state: State) -> Element {
                 .icon_start(icon(Icon::RefreshCw).size(15.0))
                 .child("Scan"),
         )
-        .child(confirm)
+        .child(show(move || state.group.get().is_some(), move || confirm_clean(state)))
         .into_element()
 }
 
@@ -657,47 +700,6 @@ fn dial(percent: impl Fn() -> Option<u8> + Copy + 'static, caption: &'static str
         .into_element()
 }
 
-fn disk(state: State) -> Element {
-    flex_row()
-        .padding_left(22.0)
-        .padding_right(14.0)
-        .padding_top(8.0)
-        .padding_bottom(8.0)
-        .gap(10.0)
-        .radius(16.0)
-        .flex_shrink(0.0)
-        .background(hex(0x5b50cb))
-        .text_color(hex(0xffffff))
-        .child(
-            rest()
-                .child(label("Recoverable space", 14.0).font_weight(550))
-                .child(
-                    live(move || bytes(state.group_total(None)), 40.0)
-                        .font_weight(650)
-                        .truncate(true),
-                )
-                .child(
-                    live(
-                        move || {
-                            let (capacity, free) = state.disk.get();
-                            if capacity == 0 {
-                                "Disk capacity unavailable".to_owned()
-                            } else {
-                                format!("{} free of {}", bytes(free), bytes(capacity))
-                            }
-                        },
-                        12.0,
-                    )
-                    .text_color(hex(0xe8e6ff)),
-                ),
-        )
-        .child(dial(move || {
-            let (capacity, free) = state.disk.get();
-            (capacity > 0).then(|| (100.0 * capacity.saturating_sub(free) as f64 / capacity as f64).round() as u8)
-        }, "used"))
-        .into_element()
-}
-
 fn overview_line(state: State, group: &'static str) -> Element {
     let detail = move || {
         state.items.with(|items| {
@@ -729,7 +731,7 @@ fn overview_line(state: State, group: &'static str) -> Element {
                         .gap(8.0)
                         .child(label(look(group).0, 14.0).font_weight(550))
                         .child(if needs_review(group) {
-                            pill("Review first", 0xfbbf24, 0x33270c).into_element()
+                            pill("Review first", 0xf1ba79, 0x352536).into_element()
                         } else {
                             div().into_element()
                         }),
@@ -763,61 +765,10 @@ fn overview_line(state: State, group: &'static str) -> Element {
 
 /// What of the used space none of the groups holds.
 fn everything_else(state: State) -> Element {
-    let bytes_left = move || {
-        let (all, free) = state.disk.get();
-        all.saturating_sub(free).saturating_sub(state.group_total(None))
-    };
-    flex_row()
-        .height(60.0)
-        .flex_shrink(0.0)
-        .gap(12.0)
-        .padding_left(14.0)
-        .padding_right(16.0)
-        .radius(14.0)
-        .border(1.0)
-        .border_color(hex(LINE))
-        .background(hex(CARD))
-        .child(
-            flex_row()
-                .width(32.0)
-                .height(32.0)
-                .radius(8.0)
-                .justify_content(Justify::Center)
-                .background(hex(0x665d7e))
-                .child(icon(Icon::Ellipsis).size(17.0).text_color(hex(0xffffff))),
-        )
-        .child(
-            rest()
-                .child(label("Everything else", 14.0))
-                .child(label("System files, apps and personal files", 12.0).text_color(hex(MUTED))),
-        )
-        .child(live(move || bytes(bytes_left()), 15.0))
-        .into_element()
-}
-
-fn overview(state: State) -> Element {
-    scroll_area()
-        .height(pct(100.0))
-        .child(
-            flex_column()
-                .gap(12.0)
-                .child(disk(state))
-                .child(show(move || !state.summary.with(String::is_empty), move || claude_summary(state)))
-                .child(label("Recoverable by category", 15.0).font_weight(600))
-                .child(
-                    flex_column()
-                        .padding_top(4.0)
-                        .padding_bottom(4.0)
-                        .radius(14.0)
-                        .border(1.0)
-                        .border_color(hex(LINE))
-                        .background(hex(CARD))
-                        .children(GROUPS.into_iter().filter(|g| *g != catalog::SUGGESTED).map(|g| overview_line(state, g)))
-                        .child(show(move || has_suggestions(state), move || overview_line(state, catalog::SUGGESTED))),
-                )
-                .child(everything_else(state)),
-        )
-        .into_element()
+    flex_row().height(30.0).gap(8.0).focusable().role(gui::Role::Button)
+        .on_click(move |_| state.explorer.open(state))
+        .child(icon(Icon::Ellipsis).size(16.0)).child(rest().child(label("Everything else",13.0).truncate(true)))
+        .child(icon(Icon::ChevronRight).size(14.0)).into_element()
 }
 
 fn tidy(path: &std::path::Path, home: &std::path::Path) -> String {
@@ -840,9 +791,9 @@ fn card(state: State, item: Item) -> Element {
     };
     let reveal = item.path.is_absolute().then(|| item.path.clone());
     let badge = if item.risk == Risk::Safe {
-        pill("Safe to Clean", 0x4ade80, 0x14301f)
+        pill("Safe to Clean", 0x76dab1, 0x163129)
     } else {
-        pill("Check First", 0xfbbf24, 0x33270c)
+        pill("Check First", 0xf1ba79, 0x352536)
     };
     flex_row()
         .height(68.0)
@@ -852,7 +803,7 @@ fn card(state: State, item: Item) -> Element {
         .padding_right(14.0)
         .border_bottom(1.0)
         .border_color(hex(LINE))
-        .background(move || if state.selected.with(|s| s.contains(&highlight_id)) { hex(0x333246) } else { hex(CARD) })
+        .background(move || if state.selected.with(|s| s.contains(&highlight_id)) { hex(0x282139) } else { hex(CARD) })
         .on_click(move |_| {
             state.selected.update(|selected| {
                 if !selected.remove(&row_id) {
@@ -861,14 +812,7 @@ fn card(state: State, item: Item) -> Element {
             });
         })
         .child(
-            checkbox()
-                .checked(move || {
-                    if state.selected.with(|s| s.contains(&id)) {
-                        CheckedState::Checked
-                    } else {
-                        CheckedState::Unchecked
-                    }
-                })
+            appearance::check(move||state.selected.with(|s|s.contains(&id)).into())
                 .on_change(move |on: bool| {
                     state.selected.update(|s| {
                         if on {
@@ -938,7 +882,7 @@ fn claude_status(state: State) -> Element {
         .padding_left(10.0)
         .child(
             show(move || state.claude.with(claude::Status::busy), || spinner().size(13.0))
-                .or_else(|| icon(Icon::Sparkles).size(14.0).text_color(hex(LAVENDER))),
+                .or_else(|| icon(Icon::Sparkles).size(14.0).text_color(hex(ACCENT))),
         )
         .child(rest().child(live(move || state.claude.with(claude::Status::line), 12.0).text_color(hex(MUTED))))
         .into_element()
@@ -1020,7 +964,7 @@ fn cards(state: State) -> Element {
                             .align_items(Align::Center)
                             .justify_content(Justify::Center)
                             .gap(8.0)
-                            .child(icon(Icon::CircleCheck).size(40.0).text_color(hex(0x4ade80)))
+                            .child(icon(Icon::CircleCheck).size(40.0).text_color(hex(0x76dab1)))
                             .child(label("No matching items", 14.0).text_color(hex(MUTED)))
                     },
                 ))
@@ -1044,8 +988,8 @@ fn group_page(state: State) -> Element {
                 .background(hex(CARD))
                 .children(
                     [
-                        (Risk::Safe, "Safe to clean", 0x9ed9bc),
-                        (Risk::Review, "Review first", 0xe8c585),
+                        (Risk::Safe, "Safe to clean", 0x82d1aa),
+                        (Risk::Review, "Review first", 0xf1ba79),
                     ]
                     .map(|(risk, title, color)| {
                         rest().child(label(title, 12.0).text_color(hex(color))).child(
@@ -1082,14 +1026,7 @@ fn group_page(state: State) -> Element {
                 .gap(10.0)
                 .padding_left(14.0)
                 .child(
-                    checkbox()
-                        .checked(move || {
-                            if state.safe_all_ticked() {
-                                CheckedState::Checked
-                            } else {
-                                CheckedState::Unchecked
-                            }
-                        })
+                    appearance::check(move||state.safe_selection())
                         .on_change(move |on: bool| state.tick_safe(on)),
                 )
                 .child(label("Select All Safe", 13.0)),
@@ -1126,11 +1063,11 @@ fn deleting_view(state: State) -> Element {
                         .padding(18.0)
                         .gap(16.0)
                         .radius(16.0)
-                        .background(hex(0x5b50cb))
+                        .background(hex(ACCENT))
                         .text_color(hex(0xffffff))
                         .child(
                             rest()
-                                .child(label("Space freed", 14.0))
+                                .child(label("Estimated size removed", 14.0))
                                 .child(live(move || bytes(state.freed.get()), 40.0).font_weight(650))
                                 .child(live(
                                     move || {
@@ -1183,7 +1120,14 @@ pub fn app(state: State) -> Element {
     div()
         .width(pct(100.0))
         .height(pct(100.0))
-        .child(browser_view(state))
+        .background_image(dashboard::wallpaper())
+        .padding(move ||if dashboard::wide(){26.0}else{0.0}).padding_top(move ||if dashboard::wide(){32.0}else{0.0}).padding_bottom(move ||if dashboard::wide(){36.0}else{0.0})
+        .child(show(dashboard::wide, || {
+            static EDGE:std::sync::OnceLock<gui::ImageSource>=std::sync::OnceLock::new();
+            let artwork=EDGE.get_or_init(||gui::ImageSource::from_png(include_bytes!("../assets/ui/desktop-edge.png")).unwrap());
+            gui::image(artwork.clone()).position(Position::Absolute).inset(0.).width(pct(100.)).height(pct(100.))
+        }))
+        .child(div().display(move ||if state.phase.get()==Phase::Cleaning{Display::None}else{Display::Flex}).height(pct(100.0)).radius(move||if dashboard::wide(){19.0}else{0.0}).overflow(Overflow::Hidden).child(browser_view(state)))
         .child(show(
             move || state.phase.get() == Phase::Cleaning,
             move || deleting_view(state),
@@ -1192,21 +1136,27 @@ pub fn app(state: State) -> Element {
 }
 
 fn browser_view(state: State) -> Element {
-    let page = show(move || state.group.get().is_none(), move || overview(state)).or_else(move || group_page(state));
+    let page = show(move || state.group.get().is_none(), move || dashboard::overview(state)).or_else(move || group_page(state));
     flex_row()
         .display(move || if state.phase.get() == Phase::Cleaning { Display::None } else { Display::Flex })
         .align_items(Align::Stretch)
         .width(pct(100.0))
         .height(pct(100.0))
-        .background(hex(BACKGROUND))
+        .background(hex(BACKGROUND)).background_image(appearance::gradient(137.,[(0.,0x232c4d),(0.50,0x171f36),(1.,0x101425)]))
         .text_color(hex(TEXT))
         .child(sidebar(state))
         .child(
             rest()
-                .padding(20.0)
+                .padding(move ||if dashboard::wide(){24.0}else{20.0})
                 .gap(16.0)
-                .child(header(state))
-                .child(div().flex_grow(1.0).flex_basis(0.0).min_height(0.0).child(page)),
+                .child(show(move || state.explorer.active.get(), move || explorer::page(state)))
+                .child(show(move || state.browse.get().is_some() && !state.explorer.active.get(),move || files::page(state)))
+                .child(
+                    flex_column().gap(16.0).height(pct(100.0))
+                        .display(move || if state.explorer.active.get() || state.browse.get().is_some() { Display::None } else { Display::Flex })
+                        .child(header(state))
+                        .child(div().flex_grow(1.0).flex_basis(0.0).min_height(0.0).child(page))
+                ),
         )
         .into_element()
 }

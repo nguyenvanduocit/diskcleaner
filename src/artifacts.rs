@@ -10,6 +10,7 @@ pub enum Kind {
     NodeModules,
     CargoTarget,
     NextBuild,
+    SwiftBuild,
 }
 
 impl Kind {
@@ -18,6 +19,7 @@ impl Kind {
         match self {
             Self::NodeModules => "node_modules",
             Self::CargoTarget => "Cargo target",
+            Self::SwiftBuild => "SwiftPM build",
             Self::NextBuild => "Next.js build",
         }
     }
@@ -35,6 +37,19 @@ pub fn find(root: &Path, depth: usize, skip: &[&str], stop: &dyn Fn() -> bool, f
 /// Search an explicitly selected workspace without a depth limit.
 pub fn find_deep(root: &Path, skip: &[&str], stop: &dyn Fn() -> bool, found: &mut dyn FnMut(PathBuf, Kind)) {
     walk(root, None, skip, stop, found);
+}
+
+fn next_project(dir: &Path) -> bool {
+    if ["next.config.js", "next.config.mjs", "next.config.ts"].iter().any(|name| dir.join(name).is_file()) {
+        return true;
+    }
+    let manifest = dir.join("package.json");
+    if !fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file() && m.len() <= 2 * 1024 * 1024) {
+        return false;
+    }
+    fs::read(manifest).ok()
+        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+        .is_some_and(|json| ["dependencies", "devDependencies"].iter().any(|key| json[*key]["next"].is_string()))
 }
 
 fn walk(
@@ -71,14 +86,8 @@ fn walk(
             let artifact = match name {
                 b"node_modules" => Some(Kind::NodeModules),
                 b"target" if dir.join("Cargo.toml").is_file() => Some(Kind::CargoTarget),
-                b".next"
-                    if depth.is_none()
-                        && ["next.config.js", "next.config.mjs", "next.config.ts"]
-                            .iter()
-                            .any(|name| dir.join(name).is_file()) =>
-                {
-                    Some(Kind::NextBuild)
-                }
+                b".build" if dir.join("Package.swift").is_file() => Some(Kind::SwiftBuild),
+                b".next" if next_project(&dir) => Some(Kind::NextBuild),
                 _ => None,
             };
             let descend = artifact.is_none()
@@ -139,6 +148,17 @@ mod tests {
             "`target` needs a Cargo.toml, a match is not entered, hidden and too deep are skipped"
         );
         assert_eq!(collect(&root, 4).len(), 3, "a deeper walk reaches deep/a/b/c");
+    }
+    #[test]
+    fn recognizes_manifest_backed_project_outputs() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/target/test-tmp/artifact-manifests"));
+        fs::create_dir_all(root.join("swift/.build")).unwrap();
+        fs::create_dir_all(root.join("web/.next")).unwrap();
+        fs::create_dir_all(root.join("plain/.build")).unwrap();
+        fs::create_dir_all(root.join("plain/.next")).unwrap();
+        fs::write(root.join("swift/Package.swift"), "").unwrap();
+        fs::write(root.join("web/package.json"), r#"{"devDependencies":{"next":"15"}}"#).unwrap();
+        assert_eq!(collect(root, 5), vec![(root.join("swift/.build"), Kind::SwiftBuild), (root.join("web/.next"), Kind::NextBuild)]);
     }
     #[test]
     fn deep_finds_nested_projects_and_checks_next_config() {
