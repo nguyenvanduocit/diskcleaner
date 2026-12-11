@@ -73,16 +73,15 @@ pub(super) fn button<M>(
 pub(super) fn nav(active: impl Fn() -> bool + 'static) -> gui::Div {
     let active = gui::Computed::new(active);
     flex_row()
+        .height(move || if dashboard::wide() { 42. } else { 32. })
+        .flex_shrink(0.)
+        .gap(11.)
+        .padding_left(10.)
+        .padding_right(10.)
+        .radius(8.)
         .with_interaction(move |node, input| {
             node.transition(gui::motion::Properties::DEFAULT)
                 .duration_ms(160.)
-                .translate_x(move || {
-                    Calc::px(if input.hovered() && !active.get() {
-                        3.
-                    } else {
-                        0.
-                    })
-                })
                 .background(move || {
                     if input.hovered() {
                         hex(0x33334d)

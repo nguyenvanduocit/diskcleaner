@@ -89,10 +89,6 @@ impl Page {
 }
 pub(super) fn nav(state: State, p: Page) -> Element {
     appearance::nav(move || !state.explorer.active.get() && state.browse.get() == Some(p))
-        .height(move || if dashboard::wide() { 50.0 } else { 34.0 })
-        .gap(12.)
-        .padding_left(11.)
-        .radius(9.)
         .role(gui::Role::Button)
         .focusable()
         .on_click(move |_| p.open(state))

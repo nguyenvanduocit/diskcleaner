@@ -192,11 +192,19 @@ fn look_at_a_real_group_page() {
 #[test]
 fn the_sidebar_and_the_overview_open_a_group_and_back() {
     let mut scene = scene(3, Phase::Idle, None);
-    // From the sidebar, then back, then from the overview's own line.
+    let destinations = ["Overview", "Large Files", "Photos & Videos", "Apps", "Downloads", "Duplicates", "Old Files", "Settings"];
+    let before = destinations.map(|name| scene.locate(name).unwrap());
     scene.click_text("Projects").unwrap();
     scene.settle().unwrap();
     scene.locate("Item number 0").unwrap();
     scene.locate("Select All Safe").unwrap();
+    assert_eq!(before, destinations.map(|name| scene.locate(name).unwrap()));
+    scene.click_text("Categories").unwrap();
+    scene.settle().unwrap();
+    scene.click_text("App Data").unwrap();
+    scene.settle().unwrap();
+    scene.locate("App Data").unwrap();
+    assert_eq!(before, destinations.map(|name| scene.locate(name).unwrap()));
     scene.click_text("Overview").unwrap();
     scene.settle().unwrap();
     scene.locate("Everything else").unwrap();

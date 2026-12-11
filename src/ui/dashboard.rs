@@ -46,26 +46,6 @@ pub(super) fn surface(a: u32, b: u32) -> LinearGradient {
         .into(),
     )
 }
-pub(super) fn wallpaper() -> LinearGradient {
-    LinearGradient::new(
-        122.0,
-        [
-            (0., 0xa08ad4),
-            (0.21, 0x525bd7),
-            (0.40, 0x3e43b0),
-            (0.58, 0x8773d9),
-            (0.76, 0x495bd4),
-            (1., 0x7fa6ec),
-        ]
-        .into_iter()
-        .map(|(n, c)| Stop {
-            at: Calc::fraction(n),
-            color: StopColor::Color(hex(c)),
-        })
-        .collect::<Vec<_>>()
-        .into(),
-    )
-}
 fn leaf_icon() -> Element {
     let blade = gui::Path::builder()
         .move_to(4., 27.)
@@ -558,7 +538,14 @@ pub(super) fn overview(state: State) -> Element {
         move |(w, h)| {
             let wide = *w >= 1040;
             let sidebar = if wide { 229.0 } else { 180.0 };
-            let map_width = (*w as f32 - sidebar - if wide { 148.0 } else { 58.0 }) * 0.49 - 30.0;
+            let content_padding = if wide { 24.0 } else { 20.0 };
+            let content_width = *w as f32 - sidebar - 2.0 * content_padding;
+            let chart_width = if *w < 760 {
+                content_width
+            } else {
+                (content_width - 12.0) * 0.475
+            };
+            let map_width = chart_width - 30.0;
             let diameter = map_width
                 .min(*h as f32 - if wide { 345.0 } else { 235.0 })
                 .clamp(170.0, 660.0);
@@ -1299,11 +1286,15 @@ mod tests {
         scene.settle().unwrap();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shots");
         std::fs::create_dir_all(&dir).unwrap();
-        scene
-            .shot(false)
-            .unwrap()
-            .save_png(dir.join("disk-scout.png"))
-            .unwrap();
+        let window = scene.shot(false).unwrap();
+        // The sidebar paint should extend to the left-hand corners of the native content area.
+        for y in [0, 1023] {
+            let corner = window.straight(0, y).unwrap();
+            let sidebar = window.straight(100, y).unwrap();
+            assert!(corner.iter().zip(sidebar).all(|(a, b)| a.abs_diff(b) <= 4));
+            assert_eq!(corner[3], 255);
+        }
+        window.save_png(dir.join("disk-scout.png")).unwrap();
         scene.click_text("File Types").unwrap();
         scene.settle().unwrap();
         scene.locate("mp4").unwrap();
@@ -1365,6 +1356,14 @@ mod tests {
                 _ => {}
             }
         }
+        scene.click_text("Categories").unwrap();
+        scene.settle().unwrap();
+        scene.click_text("Categories").unwrap();
+        scene.settle().unwrap();
+        scene.click_text("App Data").unwrap();
+        scene.settle().unwrap();
+        scene.locate("Select All Safe").unwrap();
+        scene.shot(false).unwrap().save_png(dir.join("disk-scout-app-data.png")).unwrap();
         scene.resize(880, 620).unwrap();
         scene.settle().unwrap();
         scene.click_text("Large Files").unwrap();

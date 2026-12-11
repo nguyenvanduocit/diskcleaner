@@ -493,13 +493,14 @@ fn pill(content: &'static str, ink: u32, paper: u32) -> gui::Div {
 
 fn nav(state: State, group: Option<&'static str>) -> Element {
     let (name, glyph) = group.map_or(("Overview", Icon::House), |g| (look(g).0, look(g).1));
-    appearance::nav(move||!state.explorer.active.get() && state.browse.get().is_none() && state.group.get()==group)
-        .height(move||if dashboard::wide(){48.0}else{32.0})
-        .flex_shrink(0.0)
-        .gap(9.0)
-        .padding_left(10.0)
-        .padding_right(10.0)
-        .radius(8.0)
+    appearance::nav(move || {
+        let current = state.group.get();
+        let selected = match group {
+            Some(group) => current == Some(group),
+            None => current != Some(catalog::SUGGESTED),
+        };
+        selected && !state.explorer.active.get() && state.browse.get().is_none()
+    })
         .focusable()
         .role(gui::Role::Button)
         .on_click(move |_| {
@@ -530,7 +531,8 @@ fn sidebar(state: State) -> Element {
         .background(hex(SIDEBAR)).background_image(dashboard::surface(0x252b45,0x1b2139)).border_right(1.0).border_color(hex(LINE))
         .child(
             flex_row()
-                .height(move||if dashboard::wide(){77.0}else{48.0})
+                .height(move||if dashboard::wide(){60.0}else{48.0})
+                .flex_shrink(0.)
                 .gap(9.0)
                 .padding_left(6.0)
                 .child(
@@ -538,14 +540,16 @@ fn sidebar(state: State) -> Element {
                 )
                 .child(label("Disk Scout", 20.0).font_weight(650)),
         )
-        .child(nav(state,None))
-        .children(files::NAV[..6].iter().copied().map(|p|files::nav(state,p)))
-        .child(div().height(1.0).background(hex(LINE)))
-        .child(files::nav(state,files::Page::Settings))
-        .child(show(move || state.group.get().is_some(),
-            move ||flex_column().children(GROUPS.iter().copied().filter(|g| *g!=catalog::SUGGESTED).map(|g|nav(state,Some(g))))))
-        .child(show(move || has_suggestions(state), move || nav(state, Some(catalog::SUGGESTED))))
-        .child(div().flex_grow(1.0))
+        .child(
+            scroll_area().flex_grow(1.).flex_basis(0.).min_height(0.).child(
+                flex_column().gap(2.)
+                    .child(nav(state, None))
+                    .children(files::NAV[..6].iter().copied().map(|p| files::nav(state, p)))
+                    .child(div().height(1.).background(hex(LINE)))
+                    .child(files::nav(state, files::Page::Settings))
+                    .child(show(move || has_suggestions(state), move || nav(state, Some(catalog::SUGGESTED)))),
+            ),
+        )
         .child(show(move || !state.claude.with(|s| s.line().is_empty()), move || claude_status(state)))
         .child(show(
             move || !state.full_access.get(),
@@ -973,6 +977,28 @@ fn cards(state: State) -> Element {
         .into_element()
 }
 
+fn category_menu(state: State) -> Element {
+    shadcn::dropdown_menu()
+        .child(shadcn::dropdown_menu_trigger(
+            button(ButtonVariant::Outline, ButtonSize::Sm)
+                .child("Categories")
+                .icon_end(icon(Icon::ChevronDown).size(14.)),
+        ))
+        .child(shadcn::dropdown_menu_content().width(200.).children(
+            GROUPS.iter().copied().filter(|g| *g != catalog::SUGGESTED).map(move |group| {
+                let (name, glyph, color) = look(group);
+                shadcn::dropdown_menu_item(name, shadcn::MenuItem::default())
+                    .on_select(move |_| {
+                        state.filter.set(None);
+                        state.group.set(Some(group));
+                    })
+                    .child(icon(glyph).size(16.).text_color(hex(color)))
+                    .child(name)
+            }),
+        ))
+        .into_element()
+}
+
 fn group_page(state: State) -> Element {
     flex_column()
         .height(pct(100.0))
@@ -1017,7 +1043,9 @@ fn group_page(state: State) -> Element {
                 .gap(6.0)
                 .child(chip(state, "All", None))
                 .child(chip(state, "Safe to Clean", Some(Risk::Safe)))
-                .child(chip(state, "Check First", Some(Risk::Review))),
+                .child(chip(state, "Check First", Some(Risk::Review)))
+                .child(div().flex_grow(1.))
+                .child(category_menu(state)),
         )
         .child(
             flex_row()
@@ -1120,14 +1148,8 @@ pub fn app(state: State) -> Element {
     div()
         .width(pct(100.0))
         .height(pct(100.0))
-        .background_image(dashboard::wallpaper())
-        .padding(move ||if dashboard::wide(){26.0}else{0.0}).padding_top(move ||if dashboard::wide(){32.0}else{0.0}).padding_bottom(move ||if dashboard::wide(){36.0}else{0.0})
-        .child(show(dashboard::wide, || {
-            static EDGE:std::sync::OnceLock<gui::ImageSource>=std::sync::OnceLock::new();
-            let artwork=EDGE.get_or_init(||gui::ImageSource::from_png(include_bytes!("../assets/ui/desktop-edge.png")).unwrap());
-            gui::image(artwork.clone()).position(Position::Absolute).inset(0.).width(pct(100.)).height(pct(100.))
-        }))
-        .child(div().display(move ||if state.phase.get()==Phase::Cleaning{Display::None}else{Display::Flex}).height(pct(100.0)).radius(move||if dashboard::wide(){19.0}else{0.0}).overflow(Overflow::Hidden).child(browser_view(state)))
+        .background(hex(BACKGROUND))
+        .child(browser_view(state))
         .child(show(
             move || state.phase.get() == Phase::Cleaning,
             move || deleting_view(state),
