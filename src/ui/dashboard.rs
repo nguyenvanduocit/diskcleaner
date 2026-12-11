@@ -656,7 +656,9 @@ pub(super) fn overview(state: State) -> Element {
                                 move |_| {
                                     let Some(index) = state.explorer.inventory.get_untracked()
                                     else {
-                                        return live(move || state.explorer.status.get(), 12.0)
+                                        return div()
+                                            .height(diameter)
+                                            .child(state.explorer.live_breakdown(folders))
                                             .into_element();
                                     };
                                     let mut list = flex_column().gap(4.0);
@@ -773,9 +775,23 @@ pub(super) fn overview(state: State) -> Element {
                         .child(icon(Icon::Sparkles).size(20.0).text_color(hex(0xf2c86c)))
                         .child(
                             rest().child(
-                                label("Cleanup Opportunities", if wide { 20.0 } else { 14.0 })
-                                    .font_weight(650)
-                                    .truncate(true),
+                                flex_row()
+                                    .gap(6.)
+                                    .role(gui::Role::Button)
+                                    .focusable()
+                                    .on_click(move |_| {
+                                        state.filter.set(None);
+                                        state.group.set(Some(catalog::SYSTEM));
+                                    })
+                                    .child(
+                                        label(
+                                            "Cleanup Opportunities",
+                                            if wide { 20.0 } else { 14.0 },
+                                        )
+                                        .font_weight(650)
+                                        .truncate(true),
+                                    )
+                                    .child(icon(Icon::ChevronRight).size(14.)),
                             ),
                         )
                         .child(show(
@@ -1189,13 +1205,13 @@ mod tests {
                                 i as u64 * 86400 / 3
                             });
                         let path = sample_path(&index.root, k, i);
-                        index.files.push(inventory::Record {
+                        index.files.push(Arc::new(inventory::Record {
                             path,
                             bytes: size,
                             len: size,
                             kind: k,
                             modified: Some(modified),
-                        });
+                        }));
                         remaining -= size;
                         i += 1;
                     }
@@ -1219,13 +1235,13 @@ mod tests {
                         .unwrap()
                         .clone();
                     for folder in ["Backup", "Shared"] {
-                        let mut copy = original.clone();
+                        let mut copy = (*original).clone();
                         copy.path = index
                             .root
                             .join(folder)
                             .join(original.path.file_name().unwrap());
                         duplicates.insert(copy.path.clone(), original.path.clone());
-                        index.files.push(copy);
+                        index.files.push(Arc::new(copy));
                     }
                 }
                 index.files.sort_by_key(|r| std::cmp::Reverse(r.bytes));
@@ -1338,6 +1354,21 @@ mod tests {
                     assert!(scene.locate("Lavender Field.dng").is_err());
                 }
                 "apps" => {
+                    scene.resize(1200, 700).unwrap();
+                    scene.settle().unwrap();
+                    scene
+                        .shot(false)
+                        .unwrap()
+                        .save_png(dir.join("disk-scout-apps-short.png"))
+                        .unwrap();
+                    scene.click_text("Show summary").unwrap();
+                    scene.settle().unwrap();
+                    scene.locate("App Storage").unwrap();
+                    scene.click_text("Hide summary").unwrap();
+                    scene.settle().unwrap();
+                    assert!(scene.locate("App Storage").is_err());
+                    scene.resize(1536, 1024).unwrap();
+                    scene.settle().unwrap();
                     scene.click_text("Modified").unwrap();
                     scene.settle().unwrap();
                     scene.locate("Final Cut Pro.app").unwrap();
@@ -1356,14 +1387,20 @@ mod tests {
                 _ => {}
             }
         }
-        scene.click_text("Categories").unwrap();
+        scene.click_text("Overview").unwrap();
+        scene.settle().unwrap();
+        scene.click_text("Cleanup Opportunities").unwrap();
         scene.settle().unwrap();
         scene.click_text("Categories").unwrap();
         scene.settle().unwrap();
         scene.click_text("App Data").unwrap();
         scene.settle().unwrap();
         scene.locate("Select All Safe").unwrap();
-        scene.shot(false).unwrap().save_png(dir.join("disk-scout-app-data.png")).unwrap();
+        scene
+            .shot(false)
+            .unwrap()
+            .save_png(dir.join("disk-scout-app-data.png"))
+            .unwrap();
         scene.resize(880, 620).unwrap();
         scene.settle().unwrap();
         scene.click_text("Large Files").unwrap();

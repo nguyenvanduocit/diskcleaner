@@ -179,11 +179,6 @@ pub(super) static MOVIE: gui::SvgIcon = gui::SvgIcon::new(
     "movie",
     r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M6.5 5v14m11-14v14M3 10h3m-3 4h3m12-4h3m-3 4h3"/></svg>"#,
 );
-pub(super) static PLAY: gui::SvgIcon = gui::SvgIcon::new(
-    "start-scan",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3.5 21 12 6 20.5Z"/></svg>"#,
-);
-
 /// Small file silhouettes are filled and two-tone so they stay identifiable in a dense list.
 pub(super) fn file_icon(kind: &str, size: f32) -> Element {
     let s = size / 24.;

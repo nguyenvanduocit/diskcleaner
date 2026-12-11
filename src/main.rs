@@ -49,7 +49,7 @@ fn main() {
         "Disk Scout",
         |_events| {
             install(ThemeSpec::default().theme().scheme(Scheme::Dark), VEGA);
-            let state = State::new();
+            let state = State::from_preferences();
             state.scan();
             move || app(state)
         },

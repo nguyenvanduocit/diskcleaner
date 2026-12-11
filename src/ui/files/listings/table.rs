@@ -162,9 +162,6 @@ pub(super) fn file_table(
         }
         rows = rows.child(row);
     }
-    if count == 0 {
-        rows = rows.child(hint("No files match these filters."))
-    }
     if count > limit {
         rows = rows.child(chip("Show more", false, move || {
             c.limit.update(|n| *n += 50)
@@ -395,9 +392,6 @@ pub(super) fn duplicate_table(
             }
         }
         rows = rows.child(box_);
-    }
-    if found == 0 {
-        rows = rows.child(hint("No verified duplicate sets match."))
     }
     if found > c.limit.get_untracked() {
         rows = rows.child(chip("Show more sets", false, move || {

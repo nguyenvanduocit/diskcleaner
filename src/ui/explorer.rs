@@ -7,6 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Default, Clone, PartialEq)]
+struct PartialTotals {
+    folders: HashMap<std::ffi::OsString, u64>,
+    types: HashMap<std::ffi::OsString, u64>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Explorer {
     jobs: Signal<Option<gui::Sender<Option<PathBuf>>>>,
@@ -15,6 +21,10 @@ pub(super) struct Explorer {
     pub(super) inventory: Signal<Option<Arc<inventory::Inventory>>>,
     pub(super) copies: Signal<Option<Arc<std::collections::BTreeMap<PathBuf, PathBuf>>>>,
     pub(super) verifying: Signal<bool>,
+    pub(super) indexing: Signal<bool>,
+    pub(super) discovered: Signal<Vec<Arc<inventory::Record>>>,
+    verify_after_scan: Signal<bool>,
+    totals: Signal<PartialTotals>,
     choosing: Signal<bool>,
     folder_input: Signal<String>,
     tree: Signal<Option<Arc<Entry>>>,
@@ -34,6 +44,10 @@ impl Explorer {
             inventory: Signal::new(None),
             copies: Signal::new(None),
             verifying: Signal::new(false),
+            indexing: Signal::new(false),
+            discovered: Signal::new(Vec::new()),
+            verify_after_scan: Signal::new(false),
+            totals: Signal::new(PartialTotals::default()),
             root: Signal::new(PathBuf::new()),
             choosing: Signal::new(false),
             folder_input: Signal::new(String::new()),
@@ -67,6 +81,10 @@ impl Explorer {
         self.generation
             .get_untracked()
             .fetch_add(1, Ordering::Relaxed);
+        self.indexing.set(false);
+        self.discovered.set(Vec::new());
+        self.verify_after_scan.set(false);
+        self.totals.set(PartialTotals::default());
         self.root.set(PathBuf::new());
         self.tree.set(None);
         self.inventory.update(|i| *i = None);
@@ -90,6 +108,7 @@ impl Explorer {
     }
     fn start_verifying(self) {
         let Some(index) = self.inventory.get_untracked() else {
+            self.verify_after_scan.set(self.indexing.get_untracked());
             return;
         };
         if self.verifying.get_untracked() || self.copies.with_untracked(Option::is_some) {
@@ -114,11 +133,79 @@ impl Explorer {
         );
     }
 
+    pub(super) fn live_breakdown(self, folders: bool) -> Element {
+        let rows = dynamic_view(
+            move || {
+                self.totals.with(|totals| {
+                    let sums = if folders {
+                        &totals.folders
+                    } else {
+                        &totals.types
+                    };
+                    let mut rows: Vec<_> = sums.iter().collect();
+                    rows.sort_unstable_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+                    rows.into_iter()
+                        .take(50)
+                        .map(|(name, bytes)| (name.clone(), *bytes))
+                        .collect::<Vec<_>>()
+                })
+            },
+            move |rows| {
+                let mut list = flex_column().gap(4.);
+                for (name, size) in rows {
+                    let mut row = flex_row()
+                        .gap(8.)
+                        .height(28.)
+                        .child(
+                            rest().child(
+                                label(
+                                    if name.is_empty() {
+                                        "No extension".into()
+                                    } else {
+                                        name.to_string_lossy()
+                                    },
+                                    14.,
+                                )
+                                .truncate(true),
+                            ),
+                        )
+                        .child(label(bytes(*size), 14.));
+                    if folders {
+                        let path = self.root.get_untracked().join(name);
+                        row = row.child(
+                            button(ButtonVariant::Ghost, ButtonSize::Sm)
+                                .aria_label(Some(access::REVEAL_LABEL.into()))
+                                .child(icon(Icon::FolderSearch).size(14.))
+                                .on_click(move |_| access::reveal(&path)),
+                        );
+                    }
+                    list = list.child(row);
+                }
+                list
+            },
+        );
+        flex_column()
+            .min_height(0.)
+            .gap(6.)
+            .child(live(move || self.status.get(), 13.).truncate(true))
+            .child(
+                rest()
+                    .min_height(0.)
+                    .child(scroll_area().height(pct(100.)).child(rows)),
+            )
+            .height(pct(100.))
+            .into_element()
+    }
+
     fn start_load(self, root: PathBuf) {
         self.choosing.set(false);
         self.folder_input.set(root.display().to_string());
         let token = self.generation.get_untracked();
         let run = token.fetch_add(1, Ordering::Relaxed) + 1;
+        self.indexing.set(true);
+        self.discovered.set(Vec::new());
+        self.verify_after_scan.set(false);
+        self.totals.set(PartialTotals::default());
         self.root.set(root.clone());
         self.tree.set(None);
         self.inventory.update(|i| *i = None);
@@ -131,9 +218,29 @@ impl Explorer {
         self.revision.update(|r| *r += 1);
         let current = token.clone();
         let inbox = gui::mailbox(move |(volume, path): (Option<(u64, u64)>, String)| {
-            if current.load(Ordering::Relaxed) == run {
+            if current.load(Ordering::Relaxed) == run && self.indexing.get_untracked() {
                 self.volume.set(volume);
                 self.status.set(path);
+            }
+        });
+        let generation = token.clone();
+        let discovered = gui::mailbox(move |mut batch: Vec<Arc<inventory::Record>>| {
+            if generation.load(Ordering::Relaxed) == run && self.indexing.get_untracked() {
+                self.root.with_untracked(|root| {
+                    self.totals.update(|totals| {
+                        for r in &batch {
+                            let ext = r.path.extension().unwrap_or_default().to_ascii_lowercase();
+                            *totals.types.entry(ext).or_default() += r.bytes;
+                            if let Ok(relative) = r.path.strip_prefix(root) {
+                                let mut parts = relative.iter();
+                                if let (Some(dir), Some(_)) = (parts.next(), parts.next()) {
+                                    *totals.folders.entry(dir.to_owned()).or_default() += r.bytes;
+                                }
+                            }
+                        }
+                    })
+                });
+                self.discovered.update(|records| records.append(&mut batch));
             }
         });
         let worker = token.clone();
@@ -145,7 +252,9 @@ impl Explorer {
                     .send((volume, format!("Scanning {}", root.display())))
                     .ok();
                 let home = home();
-                inventory::scan(
+                let mut batch = Vec::new();
+                let mut sent_at = None::<Instant>;
+                inventory::scan_observing(
                     &root,
                     &home,
                     access::granted(&home),
@@ -161,17 +270,30 @@ impl Explorer {
                             last = Instant::now();
                         }
                     },
+                    &mut |record| {
+                        batch.push(record.clone());
+                        if sent_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                            discovered.send(std::mem::take(&mut batch)).ok();
+                            sent_at = Some(Instant::now());
+                        }
+                    },
                 )
             },
             move |result| {
                 if token.load(Ordering::Relaxed) != run {
                     return;
                 }
+                self.indexing.set(false);
+                self.discovered.set(Vec::new());
+                self.totals.set(PartialTotals::default());
                 match result {
                     Ok((tree, index)) => {
                         self.inventory.update(|v| *v = Some(Arc::new(index)));
                         self.tree.set(Some(Arc::new(tree)));
                         self.status.set(String::new());
+                        if self.verify_after_scan.get_untracked() {
+                            self.verify();
+                        }
                     }
                     Err(e) => self.status.set(format!("Could not scan folder · {e}")),
                 }
@@ -329,7 +451,8 @@ pub(super) fn page(state: State) -> Element {
             move |(_, branch, limit, wide)| {
                 let Some(tree) = e.tree.get_untracked() else {
                     return rest()
-                        .child(live(move || e.status.get(), 14.0).truncate(true))
+                        .min_height(0.)
+                        .child(e.live_breakdown(true))
                         .into_element();
                 };
                 let mut node = tree.as_ref();

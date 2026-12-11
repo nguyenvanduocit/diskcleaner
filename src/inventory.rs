@@ -6,6 +6,7 @@ use std::{
     hash::Hasher,
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -22,7 +23,7 @@ pub struct Record {
 
 #[derive(Default)]
 pub struct Inventory {
-    pub files: Vec<Record>,
+    pub files: Vec<Arc<Record>>,
     pub sizes: [u64; 6],
     pub parts: [Vec<u64>; 6],
     pub folders: Vec<(PathBuf, u64)>,
@@ -53,12 +54,24 @@ fn kind(path: &Path, ext: &str) -> usize {
     }
 }
 
+#[cfg(test)]
 pub fn scan(
     root: &Path,
     home: &Path,
     full: bool,
     stop: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(&Path, u64),
+) -> io::Result<(explore::Entry, Inventory)> {
+    scan_observing(root, home, full, stop, progress, &mut |_| {})
+}
+
+pub(crate) fn scan_observing(
+    root: &Path,
+    home: &Path,
+    full: bool,
+    stop: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(&Path, u64),
+    found: &mut dyn FnMut(&Arc<Record>),
 ) -> io::Result<(explore::Entry, Inventory)> {
     let mut index = Inventory {
         root: root.to_owned(),
@@ -99,13 +112,15 @@ pub fn scan(
             index.sizes[k] = index.sizes[k].saturating_add(bytes);
             let sum = types.entry(ext).or_default();
             *sum = sum.saturating_add(bytes);
-            index.files.push(Record {
+            let record = Arc::new(Record {
                 path: p.to_owned(),
                 bytes,
                 len: m.len(),
                 modified: m.modified().ok(),
                 kind: k,
             });
+            found(&record);
+            index.files.push(record);
         },
         &|p| !blocked.iter().any(|b| p == b),
     )?;
@@ -167,7 +182,7 @@ pub fn equal(a: &Path, b: &Path, stop: &dyn Fn() -> bool) -> io::Result<bool> {
     }
 }
 
-pub fn duplicates(files: &[Record], stop: &dyn Fn() -> bool) -> BTreeMap<PathBuf, PathBuf> {
+pub fn duplicates(files: &[Arc<Record>], stop: &dyn Fn() -> bool) -> BTreeMap<PathBuf, PathBuf> {
     let mut counts = HashMap::<u64, usize>::new();
     for f in files.iter().filter(|f| f.bytes > 0) {
         *counts.entry(f.len).or_default() += 1;

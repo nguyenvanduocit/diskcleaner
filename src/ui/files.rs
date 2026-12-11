@@ -103,11 +103,6 @@ pub(super) fn nav(state: State, p: Page) -> Element {
         )
         .into_element()
 }
-fn back(state: State) {
-    state.browse.set(None);
-    state.group.set(None);
-    state.explorer.leave();
-}
 fn reviewed(r: &Record, keep: Option<PathBuf>) -> Option<Item> {
     Some(Item {
         id: r.path.display().to_string(),

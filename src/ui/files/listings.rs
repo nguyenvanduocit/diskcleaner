@@ -251,15 +251,65 @@ fn refine(m: &Model, c: Controls) -> gui::Div {
             move || c.location.set(path.clone()),
         ))
     }
-    v.child(chip("Reset filters", false, move || {
-        c.set_filter(String::new());
-        c.q.set(String::new());
-        c.location.set(String::new());
-        c.oldest.set(false);
-        c.big.set(false)
-    }))
+    v.child(chip("Reset filters", false, move || c.clear_filters()))
 }
-pub(super) fn layout(state: State, p: Page, m: Arc<Model>, c: Controls, width: i32) -> Element {
+fn filtered_empty(c: Controls) -> gui::Div {
+    card()
+        .height(pct(100.))
+        .padding(20.)
+        .gap(9.)
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(ink(Icon::Search, MUTED, 22.))
+        .child(title("No matches for these filters", 16.))
+        .child(
+            button(ButtonVariant::Outline, ButtonSize::Sm)
+                .child("Clear filters")
+                .on_click(move |_| c.clear_filters()),
+        )
+}
+
+fn category_empty(state: State, page: Page, m: &Model) -> Element {
+    let name = match page {
+        Page::Large => "No files larger than 1 GB".to_string(),
+        Page::Old => "No files older than one year".into(),
+        Page::Media => "No photos or videos found".into(),
+        Page::Duplicates => "No identical files found".into(),
+        _ => format!("No {} found", page.title().to_lowercase()),
+    };
+    let mut pane = card()
+        .height(pct(100.))
+        .padding(20.)
+        .gap(9.)
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(ink(page.glyph(), MUTED, 24.))
+        .child(title(name, 18.))
+        .child(hint(format!("Scanned {}", m.index.root.display())));
+    if m.index.skipped > 0 {
+        pane = pane.child(hint(format!(
+            "{} entries could not be scanned.",
+            m.index.skipped
+        )));
+    }
+    pane.child(
+        button(ButtonVariant::Outline, ButtonSize::Sm)
+            .child("Change scan folder")
+            .on_click(move |_| Page::Settings.open(state)),
+    )
+    .into_element()
+}
+pub(super) fn layout(
+    state: State,
+    p: Page,
+    m: Arc<Model>,
+    c: Controls,
+    width: i32,
+    expanded: bool,
+) -> Element {
+    if m.ids.is_empty() {
+        return category_empty(state, p, &m);
+    }
     let wide = width >= 1040;
     if !wide {
         let data = m.clone();
@@ -275,6 +325,9 @@ pub(super) fn layout(state: State, p: Page, m: Arc<Model>, c: Controls, width: i
             },
             move |_| {
                 let ids = filtered(&data, c);
+                if ids.is_empty() {
+                    return filtered_empty(c).into_element();
+                }
                 if p == Page::Duplicates {
                     duplicate_table(
                         state,
@@ -300,10 +353,10 @@ pub(super) fn layout(state: State, p: Page, m: Arc<Model>, c: Controls, width: i
             .into_element();
     }
     if p == Page::Apps {
-        return apps(state, m, c, width);
+        return apps(state, m, c, width, expanded);
     }
     let mut body = flex_column().height(pct(100.)).min_height(0.).gap(12.);
-    if matches!(p, Page::Media | Page::Downloads) {
+    if expanded && matches!(p, Page::Media | Page::Downloads) {
         let down = p == Page::Downloads;
         let name = if down { "Downloads" } else { "Local Disk" };
         body = body.child(strip(
@@ -316,7 +369,9 @@ pub(super) fn layout(state: State, p: Page, m: Arc<Model>, c: Controls, width: i
             format!("{} files", m.ids.len()),
         ));
     }
-    body = body.child(summary(p, &m, c, width));
+    if expanded {
+        body = body.child(summary(p, &m, c, width));
+    }
     let special = p == Page::Downloads || p == Page::Old;
     if !special {
         body = body.child(toolbar(p, &m, c, wide))
@@ -400,6 +455,10 @@ pub(super) fn layout(state: State, p: Page, m: Arc<Model>, c: Controls, width: i
         },
         move |_| {
             let ids = Arc::new(filtered(&index, c));
+            if ids.is_empty() {
+                gui::component::on_mounted(move || c.inspected.set(None));
+                return filtered_empty(c).into_element();
+            }
             let current = index.clone();
             dynamic_view(
                 move || (c.focus.get(), c.limit.get(), old_tab.get()),

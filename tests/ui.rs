@@ -74,6 +74,20 @@ fn the_overview_stays_put_from_scanning_to_done() {
     }
 }
 
+#[test]
+fn a_scanning_group_allows_reviewing_discovered_items() {
+    let mut scene = scene(3, Phase::Scanning, Some(catalog::PROJECTS));
+    scene.click_text("Item number 0").unwrap();
+    scene.settle().unwrap();
+    assert!(scene.click_text("Clean Selected").is_err());
+    scene.click_text("Overview").unwrap();
+    scene.settle().unwrap();
+    scene.click_text("Projects").unwrap();
+    scene.settle().unwrap();
+    scene.locate("Item number 0").unwrap();
+    scene.locate("Select All Safe").unwrap();
+}
+
 /// Frames until `done` holds, giving the job threads real time.
 #[test]
 fn clicking_an_item_toggles_its_selection() {

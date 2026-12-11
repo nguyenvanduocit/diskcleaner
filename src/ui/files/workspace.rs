@@ -225,6 +225,14 @@ pub(super) struct Controls {
     pub location: Signal<String>,
 }
 impl Controls {
+    pub fn clear_filters(self) {
+        self.set_filter(String::new());
+        self.q.set(String::new());
+        self.location.set(String::new());
+        self.oldest.set(false);
+        self.big.set(false);
+        self.inspected.set(None);
+    }
     pub fn set_filter(self, f: String) {
         self.filter.set(f);
         self.limit.set(50);
@@ -280,30 +288,6 @@ pub(super) fn search(c: Controls, page: Page) -> gui::Div {
                     .background(Color::TRANSPARENT),
             ),
         )
-}
-pub(super) fn desc(p: Page) -> &'static str {
-    match p {
-        Page::Large => "Find, compare, and review files over 1 GB to free up significant space.",
-        Page::Media => {
-            "Browse your photos and video clips, see which ones take up the most space, and select items to review."
-        }
-        Page::Apps => {
-            "See which apps take up the most space, inspect their files, and review unused app data."
-        }
-        Page::Downloads => {
-            "Manage your downloaded files, find installers and archives, and review large downloads you may not need."
-        }
-        Page::Duplicates => {
-            "Find and remove identical files to reclaim space, keeping one protected original for each set."
-        }
-        Page::Old => {
-            "Find and review files last modified over one year ago, so you can safely free up space."
-        }
-        Page::Settings => {
-            "Choose what to scan, run a scan, explore your disk, and manage cleanup categories."
-        }
-        Page::Kind(_) => "Inspect files in this category and review your selection.",
-    }
 }
 pub(super) struct Model {
     pub index: Arc<Inventory>,
@@ -366,6 +350,98 @@ impl Model {
         self.cats.get(s).copied().unwrap_or_default()
     }
 }
+fn live_results(state: State, page: Page, controls: Controls) -> Element {
+    let explorer = state.explorer;
+    let panel = card()
+        .height(pct(100.))
+        .padding(16.)
+        .gap(10.)
+        .child(live(move || explorer.status.get(), 14.).truncate(true));
+    if page == Page::Duplicates {
+        gui::component::on_mounted(move || explorer.verify());
+        return panel
+            .child(label(
+                "Identical files will be verified after indexing finishes.",
+                15.,
+            ))
+            .into_element();
+    }
+    let rows = dynamic_view(
+        move || {
+            let query = controls.q.get().to_lowercase();
+            let limit = controls.limit.get();
+            explorer.discovered.with(|files| {
+                let root = explorer.root.get();
+                files
+                    .iter()
+                    .filter(|r| {
+                        page.matches(r, &root)
+                            && (query.is_empty()
+                                || r.path.to_string_lossy().to_lowercase().contains(&query))
+                    })
+                    .take(limit + 1)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        },
+        move |matches| {
+            let limit = controls.limit.get_untracked();
+            let mut rows = flex_column().gap(4.);
+            if matches.is_empty() {
+                return rows.padding(16.).child(hint(
+                    "No matches yet. New files will appear as the scan continues.",
+                ));
+            }
+            for record in matches.iter().take(limit) {
+                let file = record.clone();
+                let id = file.path.display().to_string();
+                let reveal = file.path.clone();
+                rows = rows.child(
+                    flex_row()
+                        .height(46.)
+                        .gap(10.)
+                        .child(
+                            appearance::check(move || {
+                                state.selected.with(|s| s.contains(&id)).into()
+                            })
+                            .disabled(
+                                !file.path.starts_with(state.dirs.get_untracked().0)
+                                    || file.modified.is_none(),
+                            )
+                            .on_change(move |on| select(state, &file, None, on)),
+                        )
+                        .child(
+                            rest()
+                                .child(title(filename(&record.path), 15.))
+                                .child(hint(record.path.display().to_string())),
+                        )
+                        .child(label(bytes(record.bytes), 14.))
+                        .child(
+                            button(ButtonVariant::Ghost, ButtonSize::Sm)
+                                .aria_label(Some(access::REVEAL_LABEL.into()))
+                                .icon_start(icon(Icon::FolderSearch).size(16.))
+                                .on_click(move |_| access::reveal(&reveal)),
+                        ),
+                );
+            }
+            if matches.len() > limit {
+                rows = rows.child(chip("Show more", false, move || {
+                    controls.limit.update(|n| *n += 50)
+                }));
+            }
+            rows
+        },
+    );
+    panel
+        .child(search(controls, page))
+        .child(
+            rest()
+                .min_height(0.)
+                .child(scroll_area().height(pct(100.)).child(rows)),
+        )
+        .into_element()
+}
+
 pub(super) fn screen(state: State, page: Page) -> Element {
     let c = Controls {
         q: Signal::new(String::new()),
@@ -379,68 +455,207 @@ pub(super) fn screen(state: State, page: Page) -> Element {
         location: Signal::new(String::new()),
     };
     let width = move || gui::environment::window_size().map_or(900, |(w, _)| w as i32);
-    let head = flex_column()
-        .padding_left(12.)
-        .child(title(page.title(), 34.))
-        .child(label(desc(page), 17.).text_color(hex(0xd2d7e8)));
+    let heading = move || title(page.title(), 23.).line_height(28.);
+    let summary_override = Signal::new(None::<bool>);
+    let room_for_summary = Signal::new(false);
+    let summary_visible = move || summary_override.get().unwrap_or_else(|| room_for_summary.get());
+    let frame = move |content: Element, can_toggle: bool| {
+        let mut head = flex_row()
+            .height(30.)
+            .flex_shrink(0.)
+            .child(rest().child(heading()));
+        if can_toggle {
+            head = head.child(
+                button(ButtonVariant::Ghost, ButtonSize::Sm)
+                    .child(live(
+                        move || {
+                            if summary_visible() {
+                                "Hide summary"
+                            } else {
+                                "Show summary"
+                            }
+                            .into()
+                        },
+                        13.,
+                    ))
+                    .on_click(move |_| summary_override.set(Some(!summary_visible()))),
+            );
+        }
+        flex_column()
+            .height(pct(100.))
+            .gap(6.)
+            .child(head)
+            .child(rest().min_height(0.).child(content))
+            .into_element()
+    };
     let e = state.explorer;
+    if page == Page::Settings {
+        return flex_column()
+            .height(pct(100.))
+            .gap(12.)
+            .child(heading())
+            .child(rest().min_height(0.).child(preferences::settings(state)))
+            .into_element();
+    }
     let content = dynamic_view(
         move || {
             (
                 e.inventory.with(|x| x.as_ref().map(Arc::as_ptr)),
                 e.copies.with(|x| x.as_ref().map(Arc::as_ptr)),
+                e.indexing.get(),
             )
         },
         move |_| {
-            if page == Page::Settings {
-                return dynamic_view(dashboard::wide, move |_| preferences::settings(state))
-                    .into_element();
-            }
             let Some(index) = e.inventory.get_untracked() else {
-                return card()
-                    .padding(24.)
-                    .child(live(move || e.status.get(), 16.))
-                    .into_element();
+                if e.indexing.get_untracked() {
+                    return frame(live_results(state, page, c), false);
+                }
+                return frame(
+                    card()
+                        .padding(24.)
+                        .child(live(move || e.status.get(), 16.))
+                        .into_element(),
+                    false,
+                );
             };
             if page == Page::Duplicates && e.copies.with_untracked(Option::is_none) {
-                return card()
-                    .padding(24.)
-                    .gap(12.)
-                    .child(title("Compare file contents", 22.))
-                    .child(hint("One original stays protected in each set."))
-                    .child(
-                        button(ButtonVariant::Outline, ButtonSize::Sm)
-                            .disabled(move || e.verifying.get())
-                            .child(live(
-                                move || {
-                                    if e.verifying.get() {
-                                        "Comparing files…".into()
-                                    } else {
-                                        "Find duplicates".into()
-                                    }
-                                },
-                                15.,
-                            ))
-                            .on_click(move |_| e.verify()),
-                    )
-                    .into_element();
+                return frame(
+                    card()
+                        .padding(24.)
+                        .gap(12.)
+                        .child(title("Compare file contents", 22.))
+                        .child(hint("One original stays protected in each set."))
+                        .child(
+                            button(ButtonVariant::Outline, ButtonSize::Sm)
+                                .disabled(move || e.verifying.get())
+                                .child(live(
+                                    move || {
+                                        if e.verifying.get() {
+                                            "Comparing files…".into()
+                                        } else {
+                                            "Find duplicates".into()
+                                        }
+                                    },
+                                    15.,
+                                ))
+                                .on_click(move |_| e.verify()),
+                        )
+                        .into_element(),
+                    false,
+                );
             }
             let m = Arc::new(Model::new(index, e.copies.get_untracked(), page));
             dynamic_view(
-                move || width() / 16,
-                move |_| listings::layout(state, page, m.clone(), c, width()),
+                move || (width() / 16, summary_visible()),
+                move |(_, expanded)| {
+                    frame(
+                        listings::layout(state, page, m.clone(), c, width(), *expanded),
+                        width() >= 1040 && !m.ids.is_empty(),
+                    )
+                },
             )
             .into_element()
         },
     );
-    let mut body = flex_column()
+    flex_column()
         .height(pct(100.))
         .min_height(0.)
-        .gap(12.)
-        .child(head)
-        .child(rest().min_height(0.).child(content));
-    if page != Page::Settings {
-        body = body.child(dashboard::footer(state, Some(c.inspected)))
+        .gap(8.)
+        .on_measured(move |layout| room_for_summary.set(layout.bounds.height >= 750.))
+        .child(rest().min_height(0.).child(content))
+        .child(dashboard::footer(state, Some(c.inspected)))
+        .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn files_are_searchable_before_the_index_finishes() {
+        let mut scene = gui::Scenario::measuring(
+            || {
+                shadcn::install(
+                    shadcn::theme::ThemeSpec::default()
+                        .theme()
+                        .scheme(shadcn::Scheme::Dark),
+                    shadcn::VEGA,
+                );
+                let state = State::new();
+                gui::component::on_mounted(|| gui::environment::set_window_size((1100., 720.)));
+                let root = PathBuf::from("/Users/sample");
+                let file = Arc::new(Record {
+                    path: root.join("Movies/Winter.mov"),
+                    bytes: 2_000_000_000,
+                    len: 2_000_000_000,
+                    modified: Some(SystemTime::now()),
+                    kind: 0,
+                });
+                state.dirs.set((root.clone(), root.clone()));
+                state.explorer.root.set(root.clone());
+                state.explorer.indexing.set(true);
+                state.phase.set(Phase::Scanning);
+                state.explorer.status.set("Scanning Movies".into());
+                state.browse.set(Some(Page::Large));
+                gui::clock::after(Duration::from_secs(1), {
+                    let file = file.clone();
+                    move || state.explorer.discovered.set(vec![file.clone()])
+                });
+                gui::clock::after(Duration::from_secs(5), move || {
+                    state.explorer.indexing.set(false);
+                    state.phase.set(Phase::Idle);
+                    state.explorer.discovered.set(vec![]);
+                    state.explorer.inventory.update(|v| {
+                        *v = Some(Arc::new(Inventory {
+                            root: root.clone(),
+                            files: vec![file.clone()],
+                            ..Default::default()
+                        }))
+                    });
+                });
+                app(state)
+            },
+            1100,
+            720,
+            1.,
+        )
+        .unwrap();
+        scene.settle().unwrap();
+        scene
+            .locate("No matches yet. New files will appear as the scan continues.")
+            .unwrap();
+        scene.wait(Duration::from_secs(1));
+        scene.settle().unwrap();
+        scene.locate("Winter.mov").unwrap();
+        scene.click_text("Photos & Videos").unwrap();
+        scene.settle().unwrap();
+        scene.locate("Winter.mov").unwrap();
+        let shots = Path::new(env!("CARGO_MANIFEST_DIR")).join("shots");
+        std::fs::create_dir_all(&shots).unwrap();
+        scene
+            .shot(false)
+            .unwrap()
+            .save_png(shots.join("disk-scout-live-files.png"))
+            .unwrap();
+        let (x, y) = scene.locate("Search photos & videos…").unwrap();
+        scene.click(x, y);
+        scene.type_text("nothing");
+        scene.settle().unwrap();
+        assert!(scene.locate("Winter.mov").is_err());
+        scene.wait(Duration::from_secs(5));
+        scene.settle().unwrap();
+        scene.click_text("Clear filters").unwrap();
+        scene.settle().unwrap();
+        scene.locate("Winter.mov").unwrap();
+        scene.click_text("Downloads").unwrap();
+        scene.settle().unwrap();
+        scene.locate("No downloads found").unwrap();
+        scene
+            .shot(false)
+            .unwrap()
+            .save_png(shots.join("disk-scout-empty-downloads.png"))
+            .unwrap();
+        assert!(scene.locate("Clear filters").is_err());
     }
-    body.into_element()
 }

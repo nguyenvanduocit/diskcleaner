@@ -30,7 +30,7 @@ The published app uses ad-hoc signing and has not been notarized. macOS Gatekeep
 
 ## Explore storage
 
-Choose **Settings → Explore storage** to map the workspace, scan a folder by path, or inspect the whole volume. Select a folder in the treemap or size-ranked list to drill down, and use **Up** to return. Folder totals include hidden entries and count a hard link once per scan. Unreadable entries are flagged. Use the folder icon to reveal an entry in your file manager.
+Choose **Explore storage** in the sidebar to map the workspace, scan a folder by path, or inspect the whole volume. Select a folder in the treemap or size-ranked list to drill down, and use **Up** to return. Folder totals include hidden entries and count a hard link once per scan. Unreadable entries are flagged. Use the folder icon to reveal an entry in your file manager.
 
 ## What it finds
 
@@ -43,7 +43,7 @@ Choose **Settings → Explore storage** to map the workspace, scan a folder by p
 | Local AI models | Ollama, LM Studio, Hugging Face, and LocalAI data |
 | Installers | Supported installer files in Downloads and Desktop |
 
-The overview shows the home volume’s capacity and a space map for the selected scan folder. Select a sector to review its files, or switch to **Top Folders** and **File Types**. Large Files uses a 1 GB threshold and Old Files uses a year since modification. Duplicates compares file contents and rechecks the retained original before cleanup. Open **Settings** to change the scan folder or review a cleanup category. Click anywhere on an item row or its checkbox to select or deselect it. Use the folder button to open the item's location, then choose **Clean Selected** and review the confirmation before deleting. During cleanup, Disk Cleaner shows the current item, the number of items processed, and the estimated size removed. After cleanup it shows the observed change in free space on the home volume. Other activity on the volume can affect that number.
+The overview shows the home volume’s capacity and a space map for the selected scan folder. Select a sector to review its files, or switch to **Top Folders** and **File Types**. Large Files uses a 1 GB threshold and Old Files uses a year since modification. Duplicates compares file contents and rechecks the retained original before cleanup. While indexing, the file pages show searchable results as files are discovered. Duplicates waits for the index before comparing contents. Choose **Cleanup Opportunities** in Overview to review a cleanup category. In **Settings**, save the scan folder, scan depth and daily or weekly schedule for future scans. Scheduled scans run while Disk Scout is open, idle and has no files selected. Click anywhere on an item row or its checkbox to select or deselect it. Use the folder button to open the item's location, then choose **Clean Selected** and review the confirmation before deleting. During cleanup, Disk Cleaner shows the current item, the number of items processed, and the estimated size removed. After cleanup it shows the observed change in free space on the home volume. Other activity on the volume can affect that number.
 
 **Safe to Clean** marks known rebuildable data or caches. **Check First** marks items that may need to be downloaded or set up again, or could contain data you want to keep. Filesystem sizes measure allocated disk space where available. Shared blocks and Docker layers can affect the amount actually recovered.
 

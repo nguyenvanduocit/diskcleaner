@@ -5,7 +5,13 @@ fn app_icon(path: &Path, record: &Record, sz: f32) -> Element {
     bundle.path = path.to_owned();
     preview::picture(&bundle, sz, sz, false)
 }
-pub(super) fn apps(state: State, m: Arc<Model>, c: Controls, width: i32) -> Element {
+pub(super) fn apps(
+    state: State,
+    m: Arc<Model>,
+    c: Controls,
+    width: i32,
+    expanded: bool,
+) -> Element {
     let mut parts = Vec::new();
     let mut subparts = Vec::new();
     let mut others = 0;
@@ -34,7 +40,7 @@ pub(super) fn apps(state: State, m: Arc<Model>, c: Controls, width: i32) -> Elem
     if others > 0 {
         parts.push(("Other Apps".into(), others, PINK))
     }
-    let dia = ((width as f32 - 340.) * 0.37 - 38.).clamp(135., 406.);
+    let diameter = Signal::new(0u32);
     let mode = Signal::new(0usize);
     let by_type = m.clone();
     let chart = weight(
@@ -42,62 +48,82 @@ pub(super) fn apps(state: State, m: Arc<Model>, c: Controls, width: i32) -> Elem
             .padding(12.)
             .gap(10.)
             .child(chart_tabs(&["App Space", "File Types", "Modified"], mode))
-            .child(rest().min_height(0.).child(dynamic_view(
-                move || mode.get(),
-                move |tab| {
-                    if *tab == 0 {
-                        return flex_column()
-                            .align_items(Align::Center)
-                            .child(disk_chart(&parts, dia, "Apps", &subparts, |i, _| {
-                                if i < 5 {
-                                    let (path, files) = &by_type.groups[i];
-                                    app_icon(path, &by_type.index.files[files[0]], 25.)
-                                } else {
-                                    appearance::file_icon("Apps", 25.)
+            .child(
+                rest()
+                    .min_height(0.)
+                    .on_measured(move |layout| {
+                        let bounds = layout.bounds;
+                        diameter
+                            .set(bounds.width.min(bounds.height).min(406.).max(0.).floor() as u32);
+                    })
+                    .child(dynamic_view(
+                        move || (mode.get(), diameter.get()),
+                        move |(tab, dia)| {
+                            if *tab == 0 {
+                                if *dia < 64 {
+                                    return hint("See Apps by Size for details.").into_element();
                                 }
-                            }))
-                            .into_element();
-                    }
-                    if *tab == 1 {
-                        let mut types = std::collections::BTreeMap::<String, u64>::new();
-                        for &i in &by_type.ids {
-                            let f = &by_type.index.files[i];
-                            *types.entry(ext(&f.path)).or_default() += f.bytes;
-                        }
-                        let mut v: Vec<_> = types.into_iter().collect();
-                        v.sort_by_key(|t| std::cmp::Reverse(t.1));
-                        ranking(v.into_iter().take(50).map(|(k, v)| {
-                            (
-                                if k.is_empty() {
-                                    "No extension".into()
-                                } else {
-                                    k
-                                },
-                                bytes(v),
-                            )
-                        }))
-                    } else {
-                        let mut recent: Vec<_> = by_type
-                            .groups
-                            .iter()
-                            .filter_map(|(app, ids)| {
-                                let f = ids
+                                return flex_column()
+                                    .height(pct(100.))
+                                    .justify_content(Justify::Center)
+                                    .align_items(Align::Center)
+                                    .child(disk_chart(
+                                        &parts,
+                                        *dia as f32,
+                                        "Apps",
+                                        &subparts,
+                                        |i, _| {
+                                            if i < 5 {
+                                                let (path, files) = &by_type.groups[i];
+                                                app_icon(path, &by_type.index.files[files[0]], 25.)
+                                            } else {
+                                                appearance::file_icon("Apps", 25.)
+                                            }
+                                        },
+                                    ))
+                                    .into_element();
+                            }
+                            if *tab == 1 {
+                                let mut types = std::collections::BTreeMap::<String, u64>::new();
+                                for &i in &by_type.ids {
+                                    let f = &by_type.index.files[i];
+                                    *types.entry(ext(&f.path)).or_default() += f.bytes;
+                                }
+                                let mut v: Vec<_> = types.into_iter().collect();
+                                v.sort_by_key(|t| std::cmp::Reverse(t.1));
+                                ranking(v.into_iter().take(50).map(|(k, v)| {
+                                    (
+                                        if k.is_empty() {
+                                            "No extension".into()
+                                        } else {
+                                            k
+                                        },
+                                        bytes(v),
+                                    )
+                                }))
+                            } else {
+                                let mut recent: Vec<_> = by_type
+                                    .groups
                                     .iter()
-                                    .map(|&i| &by_type.index.files[i])
-                                    .max_by_key(|r| r.modified)?;
-                                Some((f.modified, filename(app), age(f)))
-                            })
-                            .collect();
-                        recent.sort_by_key(|t| std::cmp::Reverse(t.0));
-                        ranking(
-                            recent
-                                .into_iter()
-                                .take(50)
-                                .map(|(_, name, age)| (name, age)),
-                        )
-                    }
-                },
-            ))),
+                                    .filter_map(|(app, ids)| {
+                                        let f = ids
+                                            .iter()
+                                            .map(|&i| &by_type.index.files[i])
+                                            .max_by_key(|r| r.modified)?;
+                                        Some((f.modified, filename(app), age(f)))
+                                    })
+                                    .collect();
+                                recent.sort_by_key(|t| std::cmp::Reverse(t.0));
+                                ranking(
+                                    recent
+                                        .into_iter()
+                                        .take(50)
+                                        .map(|(_, name, age)| (name, age)),
+                                )
+                            }
+                        },
+                    )),
+            ),
         0.585,
     );
     let top = flex_row()
@@ -112,6 +138,7 @@ pub(super) fn apps(state: State, m: Arc<Model>, c: Controls, width: i32) -> Elem
         move || (c.q.get(), c.limit.get()),
         move |(q, limit)| {
             let mut rows = flex_column();
+            let mut shown = 0;
             for (i, (path, ids)) in list
                 .groups
                 .iter()
@@ -119,6 +146,7 @@ pub(super) fn apps(state: State, m: Arc<Model>, c: Controls, width: i32) -> Elem
                 .filter(|(_, v)| filename(&v.0).to_lowercase().contains(&q.to_lowercase()))
                 .take(*limit)
             {
+                shown += 1;
                 let size = ids.iter().map(|&j| list.index.files[j].bytes).sum();
                 rows = rows.child(clickable(
                     flex_row()
@@ -146,7 +174,10 @@ pub(super) fn apps(state: State, m: Arc<Model>, c: Controls, width: i32) -> Elem
                     move || c.focus.set(Some(i)),
                 ));
             }
-            if list.groups.len() > *limit {
+            if shown == 0 {
+                return filtered_empty(c);
+            }
+            if shown == *limit && list.groups.len() > *limit {
                 rows = rows.child(chip("Show more apps", false, move || {
                     c.limit.update(|n| *n += 50)
                 }))
@@ -245,10 +276,9 @@ pub(super) fn apps(state: State, m: Arc<Model>, c: Controls, width: i32) -> Elem
     } else {
         flex_column().gap(10.)
     };
-    flex_column()
-        .height(pct(100.))
-        .gap(10.)
-        .child(strip(
+    let mut body = flex_column().height(pct(100.)).gap(10.);
+    if expanded {
+        body = body.child(strip(
             Icon::Layers,
             BLUE,
             "App Storage",
@@ -256,8 +286,9 @@ pub(super) fn apps(state: State, m: Arc<Model>, c: Controls, width: i32) -> Elem
             m.total,
             state.disk.get_untracked().0,
             format!("{} free", bytes(state.disk.get_untracked().1)),
-        ))
-        .child(weight(side.child(chart).child(right), 1.).min_height(0.))
+        ));
+    }
+    body.child(weight(side.child(chart).child(right), 1.).min_height(0.))
         .child(cleanup)
         .into_element()
 }

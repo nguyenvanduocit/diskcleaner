@@ -2,12 +2,13 @@
 //!
 //! Laid out as Purge (github.com/jithin-sabu/purge-app, MIT): a sidebar of places, and either the overview (the volume
 //! as one bar, then a line per group) or one group's items as cards. The frame never moves: the overview's lines are
-//! all there from the start, and a group page shows the scan's progress until it ends.
+//! all there from the start, and the group pages show items as the scanner finds them.
 //!
 //! When a scan ends and Claude Code is on the machine, [`claude`] reviews what was found: its notes show on the cards,
 //! its summary on the overview, and the places it suggests on a page of their own.
 
 mod appearance;
+mod settings;
 mod explorer;
 mod dashboard;
 mod files;
@@ -20,7 +21,7 @@ use gui::component::{dynamic_view, each, show};
 use gui::prelude::*;
 use gui::{Color, Element, Icon, Signal, div, icon, text, text_bound};
 use shadcn::checkbox::CheckedState;
-use shadcn::{ButtonSize, ButtonVariant, alert_dialog, progress, scroll_area, spinner};
+use shadcn::{ButtonSize, ButtonVariant, alert_dialog, scroll_area, spinner};
 
 use appearance::button;
 use crate::catalog::{self, GROUPS};
@@ -144,7 +145,7 @@ impl State {
             if state.scheduled.get() {
                 let delay=std::time::Duration::from_secs(86400 * if weekly {7} else {1});
                 gui::clock::after(delay,move||{
-                    if state.phase.get_untracked()==Phase::Idle && state.selected.with_untracked(BTreeSet::is_empty) {state.scan();}
+                    if state.phase.get_untracked()==Phase::Idle && !state.explorer.indexing.get_untracked() && state.selected.with_untracked(BTreeSet::is_empty) {state.scan();}
                     epoch.update(|v|*v=v.wrapping_add(1));
                 });
             }
@@ -208,6 +209,15 @@ impl State {
             Msg::Disk(all, free) => self.disk.set((all, free)),
             Msg::Cleaned { .. } => {}
             Msg::Found(item) => {
+                // A file may already have been selected from the live index.
+                if let Some(at) = self.items.with_untracked(|items| items.iter().position(|known| known.id == item.id)) {
+                    self.items.update(|items| {
+                        items[at].group = item.group;
+                        items[at].risk = item.risk;
+                        items[at].name = item.name;
+                    });
+                    return;
+                }
                 if item.risk == Risk::Safe {
                     self.selected.update(|s| {
                         s.insert(item.id.clone());
@@ -314,6 +324,9 @@ impl State {
 
     /// Delete the ticked items and take them off the list; nothing is scanned again.
     fn clean(self) {
+        if self.phase.get_untracked() != Phase::Idle || self.explorer.indexing.get_untracked() {
+            return;
+        }
         let chosen: Vec<Item> = {
             let selected = self.selected.get();
             self.items.with(|items| items.iter().filter(|i| selected.contains(&i.id)).cloned().collect())
@@ -546,6 +559,11 @@ fn sidebar(state: State) -> Element {
                     .child(nav(state, None))
                     .children(files::NAV[..6].iter().copied().map(|p| files::nav(state, p)))
                     .child(div().height(1.).background(hex(LINE)))
+                    .child(appearance::nav(move || state.explorer.active.get())
+                        .focusable().role(gui::Role::Button)
+                        .on_click(move |_| state.explorer.open(state))
+                        .child(icon(Icon::Layers).size(22.))
+                        .child(label("Explore storage", 15.)))
                     .child(files::nav(state, files::Page::Settings))
                     .child(show(move || has_suggestions(state), move || nav(state, Some(catalog::SUGGESTED)))),
             ),
@@ -600,8 +618,8 @@ fn confirm_clean(state: State) -> Element {
             .footer(|f| f.cancel("Cancel").action("Delete", move |()| state.clean()))
     })
     .trigger(
-        button(ButtonVariant::Default, ButtonSize::Default).height(move||if dashboard::wide(){47.}else{32.}).width(move||if dashboard::wide(){214.}else{132.}).padding_left(22.).padding_right(22.)
-            .disabled(move || state.phase.get() != Phase::Idle || state.selected.with(BTreeSet::is_empty))
+        button(ButtonVariant::Default, ButtonSize::Default).height(move||if dashboard::wide() && state.group.get().is_none(){42.}else{32.}).width(move||if dashboard::wide(){178.}else{132.}).padding_left(22.).padding_right(22.)
+            .disabled(move || state.phase.get() != Phase::Idle || state.explorer.indexing.get() || state.selected.with(BTreeSet::is_empty))
             .background_image(appearance::iris()).border(1.).border_color(hex(0xa18af0)).radius(11.).text_color(hex(0xffffff))
             .icon_start(icon(Icon::Trash2).size(19.0).stroke_width(1.8))
             .child(live(move || if dashboard::wide() {format!("Clean Up {}",bytes(state.selected_total()))} else {"Clean Selected".into()},14.0)),
@@ -609,10 +627,11 @@ fn confirm_clean(state: State) -> Element {
 }
 
 fn header(state: State) -> Element {
-    let busy = move || state.phase.get() != Phase::Idle;
+    let busy = move || state.phase.get() != Phase::Idle || state.explorer.indexing.get();
     let subtitle = move || match state.phase.get() {
         Phase::Scanning => format!("Scanning {}", state.reading.get()),
         Phase::Cleaning => format!("Deleting {}", state.reading.get()),
+        Phase::Idle if state.explorer.indexing.get() => state.explorer.status.get(),
         Phase::Idle => {
             let count = state.selected.with(BTreeSet::len);
             let message = state.message.get();
@@ -628,20 +647,20 @@ fn header(state: State) -> Element {
         }
     };
     flex_row()
-        .padding_left(move ||if dashboard::wide(){16.0}else{0.0}).height(move ||if dashboard::wide(){64.0}else{48.0})
+        .height(44.)
         .flex_shrink(0.0)
         .gap(10.0)
         .child(
             rest()
                 .child(
-                    live(move || state.group.get().map_or("Your Disk at a Glance", |g| look(g).0).to_owned(), 24.0).text_size(move||if dashboard::wide(){34.0}else{23.0}).line_height(move||if dashboard::wide(){42.0}else{30.0}).font_weight(670),
+                    live(move || state.group.get().map_or("Your Disk at a Glance", |g| look(g).0).to_owned(), 24.0).text_size(23.).line_height(26.).font_weight(670),
                 )
                 .child(
                     flex_row()
-                        .height(move||if dashboard::wide(){24.0}else{18.0})
+                        .height(18.)
                         .gap(6.0)
                         .child(show(busy, || spinner().size(12.0)))
-                        .child(rest().child(live(move || if dashboard::wide() && state.group.get().is_none() && state.phase.get()==Phase::Idle && state.message.with(String::is_empty) {"See what’s taking up space, explore your files, and safely free up room.".into()} else {subtitle()},12.0).text_size(move||if dashboard::wide(){17.0}else{12.0}).line_height(move||if dashboard::wide(){23.0}else{17.0}).truncate(true).text_color(hex(MUTED)))),
+                        .child(rest().child(live(move || if dashboard::wide() && state.group.get().is_none() && !busy() && state.message.with(String::is_empty) {"See what’s taking up space, explore your files, and safely free up room.".into()} else {subtitle()},12.0).text_size(13.).line_height(17.).truncate(true).text_color(hex(MUTED)))),
                 ),
         )
         .child(
@@ -913,10 +932,18 @@ fn claude_summary(state: State) -> Element {
 }
 
 fn chip(state: State, name: &'static str, filter: Option<Risk>) -> Element {
-    let count = move || {
+    let caption = move || {
         let group = state.group.get();
         state.items.with(|items| {
-            items.iter().filter(|i| group.is_none_or(|g| i.group == g) && filter.is_none_or(|r| i.risk == r)).count()
+            let mut count = 0;
+            let mut size = 0u64;
+            for item in items.iter().filter(|i| group.is_none_or(|g| i.group == g) && filter.is_none_or(|r| i.risk == r)) {
+                count += 1;
+                size = size.saturating_add(item.size);
+            }
+            if filter.is_some() && dashboard::wide() {
+                format!("{name}  {count} · {}", bytes(size))
+            } else { format!("{name}  {count}") }
         })
     };
     button(
@@ -926,26 +953,8 @@ fn chip(state: State, name: &'static str, filter: Option<Risk>) -> Element {
     .on_click(move |_| {
         state.filter.set(filter);
     })
-    .child(text_bound(move || format!("{name}  {}", count())))
+    .child(text_bound(caption))
     .into_element()
-}
-
-fn scanning_view(state: State) -> Element {
-    flex_column()
-        .height(pct(100.0))
-        .align_items(Align::Center)
-        .justify_content(Justify::Center)
-        .gap(14.0)
-        .child(spinner().size(32.0))
-        .child(live(move || format!("{} found", bytes(state.group_total(state.group.get()))), 18.0))
-        .child(
-            progress(move || {
-                let (done, all) = state.steps.get();
-                done as f32 / all.max(1) as f32 * 100.0
-            })
-            .width(280.0),
-        )
-        .into_element()
 }
 
 /// One group's cards. `each` is made inside, so it lives as long as the page does.
@@ -962,14 +971,19 @@ fn cards(state: State) -> Element {
                 .radius(10.0).overflow(Overflow::Hidden)
                 .child(show(
                     move || state.items.with(|items| !items.iter().any(|i| state.shows(i))),
-                    || {
+                    move || {
                         flex_column()
                             .height(260.0)
                             .align_items(Align::Center)
                             .justify_content(Justify::Center)
                             .gap(8.0)
-                            .child(icon(Icon::CircleCheck).size(40.0).text_color(hex(0x76dab1)))
-                            .child(label("No matching items", 14.0).text_color(hex(MUTED)))
+                            .child(live(move || {
+                                if state.phase.get() == Phase::Scanning { "Waiting for matching items…" }
+                                else if state.filter.get().is_some() { "No items match this risk filter." }
+                                else { "No cleanup items found in this category." }.into()
+                            }, 15.).text_color(hex(MUTED)))
+                            .child(show(move || state.filter.get().is_some() && state.items.with(|v| v.iter().any(|i| Some(i.group) == state.group.get())),
+                                move || button(ButtonVariant::Outline, ButtonSize::Sm).child("Clear filters").on_click(move |_| state.filter.set(None))))
                     },
                 ))
                 .child(each(shown, |item| item.id.clone(), move |r| card(state, r.item_untracked()))),
@@ -1002,40 +1016,7 @@ fn category_menu(state: State) -> Element {
 fn group_page(state: State) -> Element {
     flex_column()
         .height(pct(100.0))
-        .gap(10.0)
-        .child(
-            flex_row()
-                .height(74.0)
-                .flex_shrink(0.0)
-                .gap(14.0)
-                .padding_left(16.0)
-                .padding_right(16.0)
-                .radius(12.0)
-                .background(hex(CARD))
-                .children(
-                    [
-                        (Risk::Safe, "Safe to clean", 0x82d1aa),
-                        (Risk::Review, "Review first", 0xf1ba79),
-                    ]
-                    .map(|(risk, title, color)| {
-                        rest().child(label(title, 12.0).text_color(hex(color))).child(
-                            live(
-                                move || {
-                                    state.items.with(|items| {
-                                        bytes(total(
-                                            items
-                                                .iter()
-                                                .filter(|i| Some(i.group) == state.group.get() && i.risk == risk),
-                                        ))
-                                    })
-                                },
-                                22.0,
-                            )
-                            .font_weight(600),
-                        )
-                    }),
-                ),
-        )
+        .gap(6.)
         .child(
             flex_row()
                 .height(32.0)
@@ -1061,11 +1042,7 @@ fn group_page(state: State) -> Element {
         )
         .child(
             div().flex_grow(1.0).flex_basis(0.0).min_height(0.0).child(
-                show(
-                    move || state.phase.get() == Phase::Scanning,
-                    move || scanning_view(state),
-                )
-                .or_else(move || cards(state)),
+                cards(state),
             ),
         )
         .into_element()
@@ -1169,12 +1146,12 @@ fn browser_view(state: State) -> Element {
         .child(sidebar(state))
         .child(
             rest()
-                .padding(move ||if dashboard::wide(){24.0}else{20.0})
-                .gap(16.0)
+                .padding(move ||if dashboard::wide(){24.0}else{20.0}).padding_top(14.)
+                .gap(10.)
                 .child(show(move || state.explorer.active.get(), move || explorer::page(state)))
                 .child(show(move || state.browse.get().is_some() && !state.explorer.active.get(),move || files::page(state)))
                 .child(
-                    flex_column().gap(16.0).height(pct(100.0))
+                    flex_column().gap(8.).height(pct(100.0))
                         .display(move || if state.explorer.active.get() || state.browse.get().is_some() { Display::None } else { Display::Flex })
                         .child(header(state))
                         .child(div().flex_grow(1.0).flex_basis(0.0).min_height(0.0).child(page))
